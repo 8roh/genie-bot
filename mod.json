@@ -1,0 +1,184 @@
+{
+    "geode": "5.11.2",
+    "gd": {
+        "win": "2.2081"
+    },
+    "version": "v0.1.0-alpha",
+    "id": "genie.bot",
+    "name": "Genie",
+    "developer": "8ro",
+    "description": "Macro bot with a smart auto bot, auto TPS and 2.1 physics",
+    "tags": [
+        "gameplay",
+        "utility",
+        "cheat"
+    ],
+    "settings": {
+        "title-menu": {
+            "type": "title",
+            "name": "Menu"
+        },
+        "key-menu": {
+            "type": "keybind",
+            "name": "Open menu",
+            "default": "F8",
+            "category": "universal",
+            "description": "Opens and closes the Genie menu. Opening it pauses the level, except while the auto bot runs."
+        },
+        "pause-button": {
+            "type": "bool",
+            "name": "Button in the pause menu",
+            "description": "Shows the Genie button in the pause menu.",
+            "default": true
+        },
+        "title-auto": {
+            "type": "title",
+            "name": "Auto Bot"
+        },
+        "auto-label": {
+            "type": "bool",
+            "name": "Auto Bot label",
+            "description": "Shows how far the auto bot got at the top of the screen.",
+            "default": true
+        },
+        "auto-camera": {
+            "type": "bool",
+            "name": "Smooth camera",
+            "description": "The camera glides to the highest percentage instead of jumping around with every try. Turn it off to give all the time to the search.",
+            "default": true
+        },
+        "auto-camera-speed": {
+            "type": "float",
+            "name": "Camera speed",
+            "description": "How fast the camera follows. Lower is smoother.",
+            "default": 3.0,
+            "min": 0.5,
+            "max": 15.0,
+            "control": {
+                "slider": true,
+                "slider-step": 0.5
+            },
+            "enable-if": "auto-camera"
+        },
+        "path-color": {
+            "type": "rgb",
+            "name": "Best path color",
+            "description": "The ribbon that shows how far the auto bot got.",
+            "default": "#ff96b9"
+        },
+        "failed-color": {
+            "type": "rgb",
+            "name": "Failed path color",
+            "default": "#c8afff"
+        },
+        "path-width": {
+            "type": "float",
+            "name": "Ribbon thickness",
+            "default": 1.0,
+            "min": 0.5,
+            "max": 3.0,
+            "control": {
+                "slider": true,
+                "slider-step": 0.1
+            }
+        },
+        "path-glow": {
+            "type": "float",
+            "name": "Ribbon glow",
+            "default": 1.0,
+            "min": 0.0,
+            "max": 3.0,
+            "control": {
+                "slider": true,
+                "slider-step": 0.1
+            }
+        },
+        "failed-fade": {
+            "type": "float",
+            "name": "Failed paths fade (seconds)",
+            "description": "How long a failed path stays on screen.",
+            "default": 1.0,
+            "min": 0.3,
+            "max": 4.0,
+            "control": {
+                "slider": true,
+                "slider-step": 0.1
+            }
+        },
+        "sparkles": {
+            "type": "bool",
+            "name": "Sparkles",
+            "description": "Failed paths fall apart into sparkles.",
+            "default": true
+        },
+        "highlights": {
+            "type": "bool",
+            "name": "Target highlights",
+            "description": "Marks the next orbs, pads and portals.",
+            "default": true
+        },
+        "auto-fps": {
+            "type": "int",
+            "name": "Search FPS",
+            "description": "Frames per second while the auto bot runs with the smooth camera. Lower leaves more time for tries.",
+            "default": 60,
+            "min": 15,
+            "max": 240,
+            "control": {
+                "slider": true,
+                "slider-step": 5
+            },
+            "enable-if": "auto-camera"
+        },
+        "auto-shorten": {
+            "type": "bool",
+            "name": "Shorten when solved",
+            "description": "Removes useless inputs after the auto bot solved a level. Without it you get the first macro that works.",
+            "default": true
+        },
+        "auto-memory": {
+            "type": "int",
+            "name": "Memory for the search (MB)",
+            "description": "How much memory the auto bot may use for places to go back to. More helps on long and hard levels.",
+            "default": 1536,
+            "min": 512,
+            "max": 8192,
+            "control": {
+                "slider": true,
+                "slider-step": 256
+            }
+        },
+        "title-stepper": {
+            "type": "title",
+            "name": "Frame stepper"
+        },
+        "key-stepper": {
+            "type": "keybind",
+            "name": "Toggle frame stepper",
+            "default": "F9",
+            "category": "gameplay"
+        },
+        "key-step": {
+            "type": "keybind",
+            "name": "Advance one tick",
+            "default": "F10",
+            "category": "gameplay"
+        },
+        "title-files": {
+            "type": "title",
+            "name": "Files"
+        },
+        "macros-folder": {
+            "type": "folder",
+            "name": "Macros folder",
+            "description": "Where macros are saved and listed. Changing it does not move the macros you have.",
+            "default": "{mod_save_dir}/macros"
+        },
+        "videos-folder": {
+            "type": "folder",
+            "name": "Videos folder",
+            "description": "Where rendered videos are saved.",
+            "default": "{mod_save_dir}/videos"
+        }
+    }
+}

@@ -1,0 +1,394 @@
+#include "../src/core.hpp"
+#include "../src/solve.hpp"
+#include <cstdio>
+#include <cstdlib>
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
+using namespace genie;
+
+// A cube, spikes on the ground and one that moves up and down over it: the solver has to find a way, and it has to be right.
+static void solve() {
+    auto w = std::make_shared<sim::World>();
+    w->objects.resize(1);
+    w->end = 1500;
+    w->heights.assign(20, {105}); // there is something everywhere, otherwise it counts as outside of the level
+    for (int t = 0; t < 1400; t++) {
+        sim::Frame f;
+        f.x = t * 1.2983f;
+        f.at = static_cast<uint32_t>(w->nearby.size());
+        for (int i = 0; i < 6; i++) {
+            float const x = 300 + i * 190.f, y = i % 2 ? 105.f : 150 + 45 * std::sin(t * .02f);
+            if (std::abs(x - f.x) > 75) continue;
+            sim::Object o;
+            o.id = i + 1, o.type = sim::Hazard, o.x = o.lastX = x, o.y = o.lastY = y;
+            o.box = {x - 3, y - 6, x + 3, y + 6};
+            o.col = static_cast<int16_t>(x / 100), o.row = static_cast<int16_t>(y / 100);
+            w->nearby.push_back(static_cast<uint32_t>(w->objects.size()));
+            w->rects.push_back(o.box);
+            w->ids.push_back(o.id);
+            w->objects.push_back(o);
+            f.hazards++;
+        }
+        w->frames.push_back(f);
+    }
+    sim::State start;
+    start.p[0].y = 105, start.p[0].speed = .9f, start.p[0].ground = start.p[0].ground2 = true;
+    auto run = [&](auto hold) { auto s = start; for (int t = 0; t < 1400 && !s.dead && !s.done; t++) sim::Sim(*w, s).tick(hold(t)); return s; };
+    CHECK(run([](int) { return 0; }).dead && run([](int) { return 1; }).dead);
+    sim::Solver solver(w, start, {.threads = 2});
+    while (solver.result() == sim::Solver::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(solver.result() == sim::Solver::Solved);
+    solver.stop();
+    auto const& way = solver.route();
+    auto const s = run([&](int t) { return t < static_cast<int>(way.size()) ? way[t] : 0; });
+    CHECK(s.done && !s.dead);
+    // a little off the plan: the rest of it still does it, without searching again
+    auto off = start;
+    for (int t = 0; t < 100; t++) sim::Sim(*w, off).tick(way[t]);
+    off.p[0].y += off.p[0].ground ? 0 : .3f, off.p[0].x += .2f;
+    sim::Solver again(w, off, {.threads = 2, .rest = {way.begin() + 100, way.end()}});
+    while (again.result() == sim::Solver::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(again.result() == sim::Solver::Solved && again.ticks() * 4 < solver.ticks());
+    again.stop();
+    auto r = off;
+    for (auto hold : again.route()) if (!r.dead && !r.done) sim::Sim(*w, r).tick(hold);
+    CHECK(r.done && !r.dead);
+    // a plan that stops halfway is no way to the end
+    sim::Solver half(w, off, {.threads = 2, .rest = {way.begin() + 100, way.begin() + 300}});
+    while (half.result() == sim::Solver::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    half.stop();
+    r = off;
+    for (auto hold : half.route()) if (!r.dead && !r.done) sim::Sim(*w, r).tick(hold);
+    CHECK(half.result() == sim::Solver::Solved && r.done && !r.dead);
+}
+
+// An orb on the ground takes every click for a dash. A second one within the same tick jumps.
+static void trap() {
+    sim::World w;
+    w.objects.resize(2);
+    auto& o = w.objects[1];
+    o.id = 1, o.type = sim::DashOrb, o.flags = sim::Again, o.angle = 90, o.x = o.lastX = 45, o.y = o.lastY = 75;
+    o.box = {27, 57, 63, 93};
+    w.nearby = {1}, w.rects = {o.box}, w.ids = {1};
+    for (int t = 0; t < 60; t++) w.frames.push_back({.others = 1, .x = t * 1.2983f});
+    sim::State s;
+    s.p[0].x = 20, s.p[0].y = 105, s.p[0].ground = s.p[0].ground2 = true;
+    for (int t = 0; t < 4; t++) sim::Sim(w, s).tick(0);
+    CHECK(sim::Sim::canAgain(s.p[0]));
+    auto one = s, two = s;
+    sim::Sim(w, one).tick(1);
+    sim::Sim(w, two).tick(1 | sim::Sim::kAgain);
+    CHECK(one.p[0].dashing && one.p[0].y == 105 && !two.p[0].dashing && two.p[0].y > 107 && two.hold == 1);
+}
+
+// A player that is somewhere else than the recorded one: what follows it comes along, and a pad can turn it around.
+static void elsewhere() {
+    auto w = std::make_shared<sim::World>();
+    w->objects.resize(3);
+    auto& block = w->objects[1];
+    block.id = 1, block.flags = sim::FollowsX, block.x = block.lastX = 100, block.y = block.lastY = 200, block.box = {85, 185, 115, 215};
+    auto& pad = w->objects[2];
+    pad.id = 2, pad.type = sim::YellowPad, pad.flags = sim::Turns, pad.x = pad.lastX = 600, pad.y = pad.lastY = 95, pad.col = 6, pad.box = {585, 90, 615, 100};
+    w->nearby = {1, 2}, w->rects = {block.box, pad.box}, w->ids = {1, 2};
+    for (int t = 0; t < 60; t++) w->frames.push_back({.x = 100, .y = 230, .followAt = 0, .follow = 1});
+    w->columns = 40;
+    for (int c = 0; c < 40; c++) w->places.push_back({.at = 1, .others = 1, .x = c * sim::World::kPlace, .y = 230, .followAt = 0, .follow = 1});
+    for (auto& f : w->places) if (std::abs(f.x - 600) > 75) f.others = 0;
+    auto run = [&](float x, float y, int ticks) {
+        sim::State s;
+        s.p[0].x = s.p[0].lastX = x, s.p[0].y = s.p[0].lastY = y, s.p[0].ground = s.p[0].ground2 = true;
+        s.place = w->placeAt(0, x);
+        for (int t = 0; t < ticks && !s.dead; t++) sim::Sim(*w, s).tick(0);
+        return s;
+    };
+    CHECK(run(400, 230, 20).p[0].y == 230 && run(400, 230, 20).p[0].x > 420); // still on the block
+    block.flags = 0;
+    CHECK(run(400, 230, 20).p[0].y < 230);
+    auto const back = run(575, 105, 20);
+    CHECK(!back.dead && back.p[0].left && back.p[0].x < 575);
+    // another recording, where the player was here
+    auto other = std::make_shared<sim::World>();
+    for (int t = 0; t < 60; t++) other->frames.push_back({.x = 400 + t * 1.2983f});
+    w->others = {other};
+    CHECK(run(400, 105, 1).world == 1 && run(500, 105, 1).world == 0);
+}
+
+// A spider bounces off a pad on the ceiling, the orb up there still counts: the next click jumps from the ground.
+static void bounce() {
+    sim::World w;
+    w.objects.resize(4);
+    auto put = [&](uint32_t id, uint8_t type, uint32_t flags, float y, float half) {
+        auto& o = w.objects[id];
+        o.id = id, o.type = type, o.flags = flags, o.x = o.lastX = 400, o.y = o.lastY = y, o.col = 4, o.row = static_cast<int16_t>(y / 100), o.box = {400 - 15 * half, y - 15 * half, 400 + 15 * half, y + 15 * half};
+        w.nearby.push_back(id), w.rects.push_back(o.box), w.ids.push_back(id);
+    };
+    put(1, sim::SpiderPad, sim::Down, 268, .5f);
+    put(2, sim::YellowOrb, 0, 262, .6f);
+    put(3, sim::Solid, 0, 285, 1);
+    for (int t = 0; t < 40; t++) w.frames.push_back({.others = 2, .solids = 1, .x = 400, .y = 103});
+    sim::State s;
+    auto& p = s.p[0];
+    p.x = p.lastX = 390, p.y = p.lastY = 103.5f, p.mode = sim::Spider, p.ground = p.ground2 = true;
+    for (int t = 0; t < 30; t++) {
+        sim::Sim(w, s).tick(t == 2 || t == 4);
+    }
+    CHECK(!s.dead && !p.down && p.y > 110 && p.y < 200);
+}
+
+// A dash orb that was turned upwards sends the player down when it is mirrored.
+static void rules() {
+    // a robot that lets go within the same tick hops lower than one that holds for a tick
+    sim::World flat;
+    for (int t = 0; t < 60; t++) flat.frames.push_back({.x = t * 1.2983f});
+    auto top = [&](uint8_t first) {
+        sim::State s;
+        s.p[0].mode = sim::Robot, s.p[0].y = 105, s.p[0].ground = s.p[0].ground2 = true;
+        CHECK(sim::Sim::canAgain(s.p[0]));
+        float most = 0;
+        for (int t = 0; t < 50; t++) sim::Sim(flat, s).tick(t ? 0 : first), most = std::max(most, s.p[0].y);
+        return most;
+    };
+    CHECK(top(0) == 105 && top(sim::Sim::kAgain) > 115 && top(sim::Sim::kAgain) < top(1) - .1f);
+
+    // two orbs at once: the one in the section before comes first, although what follows the player is last in the list,
+    // and it can still be clicked when it was turned off since
+    sim::World w;
+    w.objects.resize(3);
+    for (int i : {1, 2}) {
+        auto& o = w.objects[i];
+        o.id = i, o.type = i == 1 ? sim::YellowOrb : sim::DashOrb, o.x = o.lastX = i == 1 ? 110 : 90, o.y = o.lastY = 250, o.box = {o.x - 18, 232, o.x + 18, 268};
+        o.col = i == 1, o.row = 2;
+    }
+    w.objects[2].flags = sim::FollowsX;
+    w.nearby = {1, 2}, w.rects = {w.objects[1].box, w.objects[2].box}, w.ids = {1, 2};
+    w.frames = {{.others = 2, .x = 100, .followAt = 1, .follow = 1}, {.others = 1, .x = 100}, {.x = 100}, {.x = 100}};
+    sim::State s;
+    s.p[0].mode = sim::Ship, s.p[0].x = 100, s.p[0].y = 250, s.p[0].released = true;
+    sim::Sim(w, s).tick(0);
+    CHECK(s.p[0].rings[0] == 2 && s.p[0].rings[1] == 1);
+    sim::Sim(w, s).tick(1);
+    CHECK(s.p[0].dashing);
+
+    // a spider that jumps by a click hits the moving block that was over it a tick ago
+    sim::World lane;
+    lane.objects.resize(2);
+    auto& block = lane.objects[1];
+    block.id = 1, block.type = sim::Solid, block.col = 1, block.row = 3, block.x = 150, block.lastX = 115, block.y = block.lastY = 315, block.box = {135, 300, 165, 330};
+    lane.nearby = {1}, lane.rects = {block.box}, lane.ids = {1};
+    lane.frames = {{.solids = 1, .x = 100}, {.x = 100}};
+    sim::State spider;
+    spider.freeCamera = true;
+    spider.p[0].mode = sim::Spider, spider.p[0].x = 100, spider.p[0].y = 103.5f, spider.p[0].ground = spider.p[0].ground2 = true;
+    sim::Sim(lane, spider).tick(1);
+    CHECK(spider.p[0].down && std::abs(spider.p[0].y - 286.5f) < 1);
+}
+
+// A spike in the way that only goes away after a click on an orb long before.
+static void gate() {
+    auto w = std::make_shared<sim::World>();
+    w->objects.resize(3);
+    auto& orb = w->objects[1];
+    orb.id = 1, orb.type = sim::CustomOrb, orb.gate = 1, orb.col = 2, orb.row = 1, orb.x = orb.lastX = 200, orb.y = orb.lastY = 105, orb.box = {185, 90, 215, 120};
+    auto& spike = w->objects[2];
+    spike.id = 2, spike.type = sim::Hazard, spike.gate = 1, spike.col = 7, spike.row = 1, spike.x = spike.lastX = 700, spike.y = spike.lastY = 300, spike.box = {690, 0, 710, 9999};
+    w->gates = {{.need = 1, .orbs = 1}};
+    w->nearby = {1, 2}, w->rects = {orb.box, spike.box}, w->ids = {1, 2};
+    for (int t = 0; t < 640; t++) w->frames.push_back({.others = 1, .hazards = 1, .x = t * 1.2983f});
+    sim::State s;
+    s.p[0].y = 105, s.p[0].ground = s.p[0].ground2 = true;
+    auto fly = [&](std::vector<uint8_t> const& way) { auto x = s; for (auto hold : way) if (!x.dead) sim::Sim(*w, x).tick(hold); return x; };
+    std::vector<uint8_t> way(639);
+    CHECK(fly(way).dead);
+    way[150] = 1;
+    CHECK(!fly(way).dead && fly(way).clicks[0][0] == 1);
+    auto const ahead = w->ahead(0);
+    CHECK(ahead[100] == 1 && ahead[300] == 0);
+    w->gates[0].must = true;
+    sim::Solver solver(w, s, {.threads = 2, .width = 32});
+    while (solver.result() == sim::Solver::Running) std::this_thread::yield();
+    solver.stop();
+    CHECK(solver.result() == sim::Solver::Solved && !fly(solver.route()).dead);
+
+    // a trigger in the air that the recording relies on: the route has to jump through it
+    auto air = std::make_shared<sim::World>();
+    for (int t = 0; t < 640; t++) air->frames.push_back({.x = t * 1.2983f});
+    air->spots = {{385, 160, 415, 190}};
+    air->heights.assign(20, {90}); // something in every section, or being in the air there counts as outside of the level
+    sim::Solver jump(air, s, {.threads = 2, .width = 32});
+    while (jump.result() == sim::Solver::Running) std::this_thread::yield();
+    jump.stop();
+    CHECK(jump.result() == sim::Solver::Solved);
+    auto x = s;
+    bool touched = false;
+    for (auto hold : jump.route()) sim::Sim(*air, x).tick(hold), touched |= x.p[0].x > 370 && x.p[0].x < 430 && x.p[0].y > 145;
+    CHECK(touched);
+}
+
+// In a level for two, nobody gets anywhere by leaving it over the top. For one it can be the way.
+static void above() {
+    auto w = std::make_shared<sim::World>();
+    w->objects.resize(1);
+    w->heights.assign(20, {105});
+    for (int t = 0; t < 640; t++) w->frames.push_back({.x = t * 1.2983f});
+    auto solve = [&](float y, bool two) {
+        w->two = two;
+        sim::State s;
+        s.freeCamera = true;
+        s.p[0].mode = sim::Ship, s.p[0].y = s.p[0].lastY = y;
+        sim::Solver solver(w, s, {.threads = 2, .width = 32});
+        while (solver.result() == sim::Solver::Running) std::this_thread::yield();
+        solver.stop();
+        return solver.result();
+    };
+    CHECK(solve(300, true) == sim::Solver::Solved);
+    CHECK(solve(2500, true) == sim::Solver::Failed);
+    CHECK(solve(2500, false) == sim::Solver::Solved);
+}
+
+static void mirrored() {
+    sim::World w;
+    w.objects.resize(2);
+    auto& orb = w.objects[1];
+    orb.id = 1, orb.type = sim::DashOrb, orb.angle = orb.lastAngle = -90, orb.x = orb.lastX = 400, orb.y = orb.lastY = 300, orb.col = 4, orb.row = 3, orb.box = {382, 282, 418, 318};
+    w.nearby = {1}, w.rects = {orb.box}, w.ids = {1};
+    for (int t = 0; t < 20; t++) w.frames.push_back({.others = 1, .x = 400, .y = 300});
+    auto run = [&](uint32_t flags) {
+        orb.flags = flags;
+        sim::State s;
+        auto& p = s.p[0];
+        p.x = p.lastX = 390, p.y = p.lastY = 300;
+        for (int t = 0; t < 12; t++) sim::Sim(w, s).tick(t > 2);
+        CHECK(p.dashing);
+        return p.y;
+    };
+    CHECK(run(0) > 310 && run(sim::Mirrored) < 290);
+}
+
+// Triggers can turn the buttons off and send a player somewhere, and things may chase the player's height.
+static void triggers() {
+    sim::World w;
+    w.objects.resize(2);
+    auto& orb = w.objects[1];
+    orb.id = 1, orb.type = sim::YellowOrb, orb.flags = sim::FollowsY, orb.x = orb.lastX = 60, orb.y = orb.lastY = 150, orb.col = 0, orb.row = 1, orb.box = {42, 132, 78, 168};
+    w.nearby = {1}, w.rects = {orb.box}, w.ids = {1};
+    w.more.push_back({.toY = 200, .keepX = true});
+    for (int t = 0; t < 40; t++) w.frames.push_back({.others = 1, .x = t * 1.2983f, .y = 105, .followAt = 0, .follow = 1, .locked = static_cast<uint8_t>(t < 10), .chase = .25f});
+    auto start = [] { sim::State s; auto& p = s.p[0]; p.y = p.lastY = 105, p.ground = p.ground2 = true; return s; };
+    auto s = start();
+    for (int t = 0; t < 10; t++) sim::Sim(w, s).tick(1);
+    CHECK(s.p[0].y == 105 && s.hold == 0); // no jump
+    for (int t = 0; t < 4; t++) sim::Sim(w, s).tick(1);
+    CHECK(s.p[0].y > 110 && s.lag > .5f && s.lag < s.p[0].y - 105); // jumps, and the orb goes after it
+    w.frames[3].jump[0] = 1;
+    s = start();
+    for (int t = 0; t < 4; t++) sim::Sim(w, s).tick(0);
+    CHECK(s.p[0].y == 200 && std::abs(s.p[0].x - 4 * 1.2983f) < .01f);
+}
+
+int main() {
+    solve();
+    trap();
+    elsewhere();
+    bounce();
+    triggers();
+    mirrored();
+    rules();
+    gate();
+    above();
+    Macro m;
+    m.inputs = {{30, 1, false, true}, {10, 1, false, true}, {20, 1, false, false}, {30, 1, true, true}};
+    m.sort();
+    CHECK(m.inputs[0].frame == 10 && !m.inputs[2].p2 && m.inputs[3].p2); // stable within a frame
+    CHECK(m.indexAt(20) == 1 && m.indexAt(21) == 2 && m.indexAt(99) == 4);
+    CHECK(m.heldBefore(20, 1, false) && !m.heldBefore(21, 1, false) && !m.heldBefore(10, 1, false));
+    auto c = m; c.truncate(30, 1); CHECK(c.inputs.size() == 3 && !c.inputs.back().p2);
+    m.truncate(20); CHECK(m.inputs.size() == 1);
+
+    CHECK(tpsFromText("Verified by X on 360 FPS!") == 360);
+    CHECK(tpsFromText("60fps or 240hz") == 240);
+    CHECK(tpsFromText("level 128 with 999 fpsish, 5fps") == 0);
+
+    CHECK(tpsFromText("re-uploaded for the Silent Levels List. [100,000 TPS]") == 100000);
+    CHECK(tpsFromText("100k tps") == 100000 && tpsFromText("100.000fps, was 4 800 tps") == 100000);
+    CHECK(tpsFromText("99999999999999999999 tps") == 0);
+
+    CHECK(tightestClearance({}) < 0);
+    CHECK(std::abs(tightestClearance({{50, 60}, {0, 30}, {72, 80}}) - 2.f) < 1e-4f);
+    CHECK(tightestClearance({{0, 100}, {20, 30}, {105, 110}}) < 0); // nested spans, gap too small to enter
+    CHECK(tpsForClearances({}, 311) == 240);
+    CHECK(tpsForClearances({20, 20, 20}, 311) == 240);
+    CHECK(tpsForClearances({.3f, 2, 2, 20}, 311) == 360); // one outlier ignored
+    CHECK(tpsForClearances({.3f, .3f, .3f}, 576) == 960);
+    std::vector<float> loose(1000, 20.f); for (int i = 0; i < 25; i++) loose[i] = .3f;
+    CHECK(tpsForClearances(loose, 576) == 240); // 2.5% decoration noise ignored
+    for (int i = 0; i < 100; i++) loose[i] = 2.f;
+    CHECK(tpsForClearances(loose, 311) == 360); // 10% tight gaps count
+    CHECK(nextTier(240) == 360 && nextTier(960) == 2400 && nextTier(100000) == 100000 && nextTier(300) == 360);
+
+    std::mt19937 rng(1);
+    Schedule s;
+    int fast = 0, slow = 0, once = 0, steered = 0;
+    for (int t = 0; t < 1350; t++) {
+        s.begin(rng, 0, 240);
+        CHECK(s.next == 0);
+        if (s.steering(0)) { steered++; continue; }
+        int n = 0; for (int f = 0; f < 240; f++) n += s.flips(rng, f);
+        fast += n > 40; slow += n > 1 && n <= 4; once += n == 1;
+    }
+    CHECK(fast > 50 && slow > 50 && once > 200); // spam, sparse clicking and single flips all get explored
+    s.begin(rng, 10, 240, false); CHECK(s.next > 10);
+
+    CHECK(steered > 300);
+    // steering a wave (up or down by one unit per tick) holds the line
+    s.origin = -1; s.slope = .25; s.lead = s.offset = 0;
+    double y = 50;
+    for (int f = 0; f < 400; f++) { y += s.wantUp(f, y, 0) ? 1 : -1; CHECK(std::abs(y - 50 - .25 * f) <= 2.1); }
+
+    auto one = mergeHolds({{10, 1, false, true}, {12, 1, false, false}, {16, 1, false, true}, {20, 1, false, false}});
+    CHECK((one[0] == Input{12, 1, false, true} && one[1] == Input{18, 1, false, false}));
+
+    int nearDeath = 0, minCut = 1000;
+    for (int t = 0; t < 1000; t++) {
+        int c = pickCut(rng, 600, 1000);
+        CHECK(c >= 600 && c < 1000 && pickCut(rng, 7, 0) == 7);
+        nearDeath += c > 990;
+        minCut = std::min(minCut, c);
+    }
+    CHECK(nearDeath > 300 && minCut < 650);
+
+    // A trap: right after the start every path goes into the wrong gravity except one in 50. The wrong side is wide
+    // open and leads much further than anything the right side shows at first, but only the right side has an exit.
+    struct Pos { int step = 0; bool right = false; int y = 0; };
+    long long total = 0;
+    for (int seed = 0; seed < 20; seed++) {
+        std::mt19937 r(seed);
+        Explorer<Pos> e;
+        bool isNew, out = false;
+        *e.reach(r, 0, 0, 0, 0, isNew) = {};
+        CHECK(isNew && !e.reach(r, 0, 0, 0, 0, isNew) && !isNew); // known and untried: nothing to store
+        int tries = 0;
+        for (; tries < 60000 && !out; tries++) {
+            Pos p = e.pick(r);
+            for (;;) {
+                p.step++;
+                if (p.step == 5) p.right = r() % 50 == 0;
+                p.y += static_cast<int>(r() % 3) - 1;
+                if (p.right ? std::abs(p.y) > 2 : p.step >= 80) break;
+                if ((out = p.step == 120)) break;
+                if (auto s = e.reach(r, p.step, p.right, p.y + 200, 0, isNew)) *s = p;
+            }
+        }
+        CHECK(out);
+        total += tries;
+    }
+    // memory stays bounded on long levels, recent layers and the start are kept
+    Explorer<Pos> big;
+    bool isNew;
+    for (int l = 0; l < 4000; l++) for (int k = 0; k < 4; k++) for (uint32_t f = 0; f < 3; f++) {
+        if (auto s = big.reach(rng, l, 0, k, f, isNew)) s->step = l;
+        CHECK(big.cells <= big.max);
+        if (l > 100) CHECK(big.pick(rng).step <= l);
+    }
+    CHECK(big.layers[0].regions[3].cells.size() == 3 && big.layers[3990].regions[0].cells.size() == 3);
+
+    std::printf("core tests passed, %lld tries to leave the trap\n", total / 20);
+}

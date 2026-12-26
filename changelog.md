@@ -1,0 +1,68 @@
+# v0.1.0-alpha
+
+- The smooth camera no longer moves the invisible floor and ceiling in some ship parts. It made good routes fail for no visible reason
+- It no longer keeps dying at the same spot forever because it took a plan that stops halfway for a finished one
+- Knows secret orbs that switch off a spike further ahead, like in GRIEF, and takes them when there is no other way
+
+# v0.1.6-dev-alpha
+
+- Macros can be saved as .gdr too, not only .gdr.json, so other bots can open them. Click the format next to Save to switch. Both load back in, also the ones from other bots
+- Huge levels like Carmine Bullet need less than half as much memory
+- Long levels are solved much faster: after a small mistake it corrects that and goes on with the plan it had, instead of planning the whole rest again
+- When it dies somewhere and does not know why, it stays away from that spot at once
+- Up to three times faster in levels where many objects follow the player
+- When a lane ends at a wall, it starts right behind the last hard part and closes the lane earlier and earlier
+
+# v0.1.5-dev-alpha
+
+- Levels where the two players are in different places: both are recorded and searched on their own, with their own buttons, and put together where something concerns both
+- Objects that follow a player: at once, with a delay or only in height, for both players
+- Follows teleports to anywhere in the level, players that turn around, teleport triggers and triggers that turn the controls off
+- Clicks several times within one tick where that is the only way, like at the first dash orbs of Ganja Wizard, or for the lowest possible robot jump
+- The search no longer loses rare ways: it keeps very different positions apart, also by fractions of a tick, goes back far enough to take another lane and repairs its last plan instead of starting over
+- The simulation is more than twice as fast in levels full of moving objects
+- Understands gates that only open after enough clicks on toggle orbs, and collects those orbs when there is no other way past
+- Neither player leaves the level over the top any more, where the second one was missing later on
+- Remembers earlier flights where the player went another way, as many as fit into half of the PC's memory
+- Many details of the physics: orbs touched during a spider jump, dashes from turning orbs, slopes that lie on their side, size portals on slopes, the order in which orbs are touched, orbs that are switched off in the moment of the click
+- When a lane ends at a wall, it looks for another one from the start, with that lane closed
+- New icon
+
+# v0.1.4-dev-alpha
+
+- New engine for the auto bot: it records everything the level does in one flight, moving objects included, then looks for a route in its own copy of the game's physics, on all CPU cores
+- That copy runs millions of ticks per second. Extreme demons that took minutes or never got done are now solved in seconds
+- Much less luck: it compares thousands of ways side by side, prefers few clicks and only plays the finished route. Where the real game differs, it learns from that and goes on from there
+- Triggers that work when they are touched: it finds out which ones to avoid and which ones to hit
+- When the new engine gets nowhere, the search of v0.1.3-dev-alpha takes over
+- Fixed the trajectory flipping the real player in dual mode, which could kill a macro in playback
+- Fixed positions being slightly old in the middle of an update
+
+# v0.1.3-dev-alpha
+
+- Much smarter auto bot: it plans ahead with the trajectory simulation, compares many ways at once and only plays the ones that survive
+- The planner goes through gamemode, gravity, size, speed, dual and teleport portals, and holds and lets go of dash orbs
+- Places that keep failing are avoided, and the longer it is stuck, the further back and the more precisely it looks
+- Jumps that only work on a single tick are tried on every tick
+- Fixed the search misjudging where the player is after speed portals. The game draws the icon up to 5 blocks ahead of it for a moment
+- When stuck it prefers places it has not been to, and goes back to where it could have had another size, gravity, gamemode or speed
+- With auto TPS, it raises the TPS after about two minutes without progress instead of half an hour, and goes on with the best run
+- Running along the empty ground under or over a level no longer counts as a way to beat it
+- New look: a glowing rose gold ribbon for the best path, failed paths that fall apart into sparkles, a dash beam and rings around the next orbs, pads and portals
+- No more death effects, trails, particles, flashes and screen shake while the auto bot searches
+- The camera starts and stops gently, and the level keeps the colors of the furthest point
+- "Look" button on the Auto Bot tab: color presets, own colors, thickness, glow, fade time, camera speed, sparkles and highlights
+
+# v0.1.2-dev-alpha
+
+- New menu in the game's own style, with a button in the pause menu
+- Smooth camera: while the auto bot searches, the view glides to the highest percentage instead of jumping around
+- "Auto Bot: %" label at the top of the screen
+- Settings for the camera, the label, shortening, search memory, keys and folders
+- Smarter auto bot: goes back and tries other paths when it is stuck, and can choose to do nothing
+- Fixed macros that passed the check from 0% but died in playback. Landing on a block could move the player depending on frame rate and camera
+- The auto bot no longer waits for V-Sync
+
+# v0.1.0-dev-alpha
+
+- First version

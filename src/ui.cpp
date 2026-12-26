@@ -1,0 +1,936 @@
+#include "engine.hpp"
+#include <Geode/binding/PauseLayer.hpp>
+#include <Geode/binding/PlatformToolbox.hpp>
+#include <Geode/loader/SettingV3.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/NineSlice.hpp>
+#include <Geode/ui/Popup.hpp>
+#include <Geode/ui/SliderNode.hpp>
+#include <Geode/ui/TextArea.hpp>
+#include <Geode/ui/TextInput.hpp>
+#include <Geode/utils/file.hpp>
+#include <Geode/utils/web.hpp>
+
+using namespace geode::prelude;
+
+namespace genie {
+
+// == saved values and mod settings
+
+static std::string s_name, s_status;
+
+template <class F>
+static void eachSetting(F f) {
+    f("tps", g.tps); f("speed", g.speed); f("legacy", g.legacy); f("auto-tps", g.autoTps);
+    f("noclip", g.noclip); f("hitboxes", g.hitboxes); f("trajectory", g.trajectory); f("labels", g.labels);
+    f("autoclick", g.autoclick); f("click-hold", g.clickHold); f("click-release", g.clickRelease);
+    f("video-height", g.videoHeight); f("video-fps", g.videoFps); f("video-bitrate", g.videoBitrate);
+    f("video-encoder", g.videoEncoder); f("video-args", g.videoArgs);
+}
+void saveSettings() {
+    eachSetting([](char const* key, auto& v) { Mod::get()->setSavedValue(key, v); });
+}
+static void loadSettings() {
+    eachSetting([](char const* key, auto& v) { v = Mod::get()->getSavedValue(key, v); });
+    g.tps = std::clamp(g.tps, 1.0, kMaxTps);
+    g.speed = std::clamp(g.speed, .05f, 10.f);
+}
+
+static void readModSettings() {
+    auto mod = Mod::get();
+    g.autoLabel = mod->getSettingValue<bool>("auto-label");
+    g.autoCamera = mod->getSettingValue<bool>("auto-camera");
+    g.cameraSpeed = mod->getSettingValue<double>("auto-camera-speed");
+    g.pathColor = mod->getSettingValue<ccColor3B>("path-color");
+    g.failedColor = mod->getSettingValue<ccColor3B>("failed-color");
+    g.pathWidth = mod->getSettingValue<double>("path-width");
+    g.pathGlow = mod->getSettingValue<double>("path-glow");
+    g.failedFade = mod->getSettingValue<double>("failed-fade");
+    g.sparkles = mod->getSettingValue<bool>("sparkles");
+    g.highlights = mod->getSettingValue<bool>("highlights");
+    g.autoFps = static_cast<int>(mod->getSettingValue<int64_t>("auto-fps"));
+    g.autoShorten = mod->getSettingValue<bool>("auto-shorten");
+    g.autoMemory = static_cast<int>(mod->getSettingValue<int64_t>("auto-memory"));
+}
+
+static void applyAudio() {
+    static float speed = 1;
+    static bool paused = false, muted = false;
+    bool const inLevel = PlayLayer::get() != nullptr;
+    float const s = inLevel && !rendering() ? g.speed : 1.f;
+    bool const p = inLevel && g.stepper, m = inLevel && g.mode == Mode::Auto;
+    if (s == speed && p == paused && m == muted) return;
+    FMOD::ChannelGroup* group = nullptr;
+    if (FMODAudioEngine::get()->m_system->getMasterChannelGroup(&group) != FMOD_OK || !group) return;
+    group->setPitch(speed = s);
+    group->setPaused(paused = p);
+    group->setMute(muted = m);
+}
+
+// waiting for vsync would eat half of the search time
+static void applyVsync() {
+    static bool off = false;
+    bool const searching = g.mode == Mode::Auto;
+    if (searching == off) return;
+    auto app = CCApplication::get();
+    static bool before = false;
+    if (searching) before = app->getVerticalSyncEnabled();
+    if (before) app->toggleVerticalSync(!searching);
+    off = searching;
+}
+
+// == look
+
+// colors from the logo
+static constexpr ccColor3B kBack{30, 18, 74}, kPanel{20, 12, 50}, kCard{42, 28, 96}, kLine{78, 56, 156}, kButton{92, 70, 184}, kOff{66, 54, 110},
+    kPink{255, 143, 190}, kActive{232, 78, 150}, kYellow{255, 208, 80}, kGreen{110, 230, 150}, kText{196, 186, 232}, kWhite{255, 255, 255};
+
+static NineSlice* box(CCSize size, ccColor3B color, GLubyte opacity = 255, float corner = .35f) {
+    auto b = NineSlice::create("square02b_001.png");
+    b->setScaleMultiplier(corner);
+    b->setContentSize(size);
+    b->setColor(color);
+    b->setOpacity(opacity);
+    return b;
+}
+static ccColor3B shade(ccColor3B c, float by) {
+    return {static_cast<GLubyte>(c.r * by), static_cast<GLubyte>(c.g * by), static_cast<GLubyte>(c.b * by)};
+}
+static CCNode* fitted(CCNode* node, float height) {
+    node->setScale(height / node->getContentHeight());
+    node->setAnchorPoint({.5f, .5f});
+    return node;
+}
+static CCNode* icon(char const* frame, float height) { return fitted(CCSprite::createWithSpriteFrameName(frame), height); }
+
+// button that sticks out a bit, dark edge below and shiny on top
+static CCNode* pill(std::string const& text, CCSize size, ccColor3B color, GLubyte opacity = 255, char const* frame = nullptr) {
+    auto node = CCNode::create();
+    node->setContentSize(size);
+    node->addChildAtPosition(box(size, shade(color, .5f), opacity, .25f), Anchor::Center, {0, -2}, false);
+    node->addChildAtPosition(box(size, color, opacity, .25f), Anchor::Center, {0, 0}, false);
+    node->addChildAtPosition(box({size.width - 4, size.height / 2 - 1}, kWhite, opacity / 8, .15f), Anchor::Center, {0, size.height / 4 - 1}, false);
+    auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+    label->setOpacity(opacity);
+    label->limitLabelWidth(size.width - (frame ? 26 : 10), .36f, .1f);
+    node->addChildAtPosition(label, Anchor::Center, {frame ? 7.f : 0.f, 1}, false);
+    if (frame) node->addChildAtPosition(icon(frame, 13), Anchor::Center, {text.empty() ? 0 : -label->getScaledContentWidth() / 2 - 3, 0}, false);
+    return node;
+}
+static CCNode* switchSprite(bool on) {
+    auto node = CCNode::create();
+    node->setContentSize({28, 15});
+    node->addChildAtPosition(box({28, 15}, on ? kActive : kOff, 255, .45f), Anchor::Center, {0, 0}, false);
+    node->addChildAtPosition(box({11, 11}, on ? kWhite : kText, 255, .3f), Anchor::Center, {on ? 6.5f : -6.5f, 0}, false);
+    return node;
+}
+
+static std::string percentText(float percent) { return fmt::format("Auto Bot: {:.2f}%", percent); }
+static float autoPercent() { return autoStats.trimming ? 100.f : autoStats.best; } // solved: only shortening is left
+static std::string autoText() {
+    if (autoStats.trimming) return fmt::format("Solved! Removing useless inputs, {} left", autoStats.inputs);
+    if (autoStats.verifying) return "Checking the macro from 0%";
+    if (autoStats.ahead >= 0) return fmt::format("Planning on all cores: {:.1f}%, {:.0f}M steps", autoStats.ahead, autoStats.planTicks / 1e6);
+    return fmt::format("{} plans, {:.1f}M steps simulated, looking {:.1f} s back", autoStats.plans, autoStats.planTicks / 1e6, autoStats.lookback);
+}
+
+// == on-screen labels
+
+class AutoLabel : public CCNode {
+    CCNode* m_logo;
+    NineSlice* m_back;
+    CCLabelBMFont *m_percent, *m_info;
+    float m_shown = 0, m_pulsed = 0;
+
+    bool init() override {
+        if (!CCNode::init()) return false;
+        setID("auto-bot-label"_spr);
+        m_back = box({100, 40}, kPanel, 190);
+        addChild(m_back);
+        m_logo = createModLogo(Mod::get());
+        m_logo->setScale(24 / m_logo->getContentHeight());
+        m_logo->setAnchorPoint({.5f, .5f});
+        m_percent = CCLabelBMFont::create("", "bigFont.fnt");
+        m_percent->setScale(.5f);
+        m_percent->setAnchorPoint({0, .5f});
+        m_info = CCLabelBMFont::create("", "chatFont.fnt");
+        m_info->setScale(.55f);
+        m_info->setColor(kText);
+        m_info->setPositionY(-17);
+        for (CCNode* n : {m_logo, static_cast<CCNode*>(m_percent), static_cast<CCNode*>(m_info)}) addChild(n);
+        auto win = CCDirector::get()->getWinSize();
+        setPosition({win.width / 2, win.height - 19});
+        scheduleUpdate();
+        return true;
+    }
+    void update(float dt) override {
+        bool const on = g.mode == Mode::Auto;
+        setVisible(on && g.autoLabel);
+        // gds own bar shows whatever try is running, which jumps around like crazy
+        static bool hidden = false;
+        if (auto pl = PlayLayer::get(); pl && (on || hidden)) {
+            if (pl->m_progressBar) pl->m_progressBar->setVisible(!on && GameManager::get()->m_showProgressBar);
+            if (pl->m_percentageLabel) pl->m_percentageLabel->setVisible(!on && GameManager::get()->getGameVariable(GameVar::ShowPercentage));
+            if (pl->m_attemptLabel) pl->m_attemptLabel->setVisible(!on);
+            hidden = on;
+        }
+        if (!isVisible()) { m_shown = m_pulsed = 0; return; }
+
+        float const target = autoPercent();
+        if (target < m_shown) m_shown = m_pulsed = target;
+        m_shown += (target - m_shown) * (1 - std::exp(-dt * 5));
+        if (target >= m_pulsed + 1) { // one more percent
+            m_pulsed = target;
+            m_logo->stopAllActions();
+            float const size = 24 / m_logo->getContentHeight();
+            m_logo->runAction(CCSequence::create(CCEaseOut::create(CCScaleTo::create(.1f, size * 1.25f), 2), CCEaseBounceOut::create(CCScaleTo::create(.4f, size)), nullptr));
+        }
+        m_percent->setString(percentText(m_shown).c_str());
+        m_percent->setColor(autoStats.trimming ? kYellow : kWhite);
+        m_info->setString(autoText().c_str());
+        float const width = m_percent->getScaledContentWidth();
+        m_percent->setPositionX(14 - width / 2);
+        m_logo->setPosition({-width / 2 - 4, 0});
+        m_back->setContentSize({std::max(width + 42, m_info->getScaledContentWidth() + 16), 42});
+        m_back->setPositionY(-6);
+    }
+
+public:
+    static AutoLabel* create() {
+        auto ret = new AutoLabel();
+        ret->init();
+        ret->autorelease();
+        return ret;
+    }
+};
+
+static void updateLabels() {
+    auto pl = PlayLayer::get();
+    if (!pl || !pl->m_uiLayer) return;
+    if (!pl->m_uiLayer->getChildByID("auto-bot-label"_spr)) pl->m_uiLayer->addChild(AutoLabel::create(), 100);
+    auto label = static_cast<CCLabelBMFont*>(pl->m_uiLayer->getChildByID("status-label"_spr));
+    if (!label) {
+        label = CCLabelBMFont::create("", "chatFont.fnt");
+        label->setID("status-label"_spr);
+        label->setAnchorPoint({0, 1});
+        label->setScale(.55f);
+        label->setOpacity(200);
+        label->setPosition({5, CCDirector::get()->getWinSize().height - 5});
+        pl->m_uiLayer->addChild(label, 100);
+    }
+    label->setVisible(g.labels && (g.active() || g.trajectory) && g.mode != Mode::Auto && !rendering());
+    if (!label->isVisible()) return;
+    static char const* const modes[] = {"off", "REC", "PLAY", "AUTO"};
+    auto p = pl->m_player1;
+    label->setString(fmt::format("Genie {} | {:.0f} TPS{}\ntick {}  {:.2f}%\nx {:.2f}  y {:.2f}  vy {:.3f}\n{} inputs",
+        modes[static_cast<int>(g.mode)], g.tps, g.legacy ? " 2.1" : "", g.frame, pl->getCurrentPercent(),
+        p->getPositionX(), p->getPositionY(), p->m_yVelocity, g.macro.inputs.size()).c_str());
+}
+
+// == menu
+
+int openTab = -1; // set by the self test
+
+class Menu : public Popup {
+    static constexpr float kWidth = 338, kHeight = 228; // of the tab's content
+    static constexpr float kLeft = 10, kRight = 178, kColumn = 150; // two columns inside a card
+    static inline Menu* s_menu = nullptr;
+    static inline bool s_packed = Mod::get()->getSavedValue<bool>("packed");
+    static inline bool s_look = false;  // the look settings are unfolded
+    static inline int s_tab = 0, s_macroPage = 0, s_inputPage = 0;
+
+    CCMenu* m_tabs = nullptr;
+    CCNode* m_body = nullptr;
+    CCMenu* m_menu = nullptr;           // the tab's buttons
+    CCLabelBMFont* m_state = nullptr;
+    NineSlice* m_dot = nullptr;
+    float m_top = 0, m_y = 0;           // of the next card, of the row being built
+    std::vector<std::function<void()>> m_live; // refresh texts every frame
+    bool m_dirty = true;                // rebuild the tab, but not from inside of its own buttons (crash)
+    bool m_sort = false, m_cursor = false;
+    int m_built = -1;                   // the tab on screen
+    std::array<bool, 4> m_shape{};
+
+    ~Menu() override { s_menu = nullptr; }
+
+    bool init() {
+        CCSize const size{460, 290};
+        if (!Popup::init(size, "square02b_001.png")) return false;
+        s_menu = this;
+        setID("menu"_spr);
+        auto win = CCDirector::get()->getWinSize();
+        m_mainLayer->setScale(std::min({1.f, (win.width - 16) / size.width, (win.height - 16) / size.height}));
+        m_bgSprite->setScaleMultiplier(.6f);
+        m_bgSprite->setColor(kBack);
+        int const behind = m_bgSprite->getZOrder() - 1;
+        for (auto [grow, color, opacity] : {std::tuple{22.f, kActive, 22}, {14.f, kActive, 40}, {4.f, kPink, 255}}) { // glow and border
+            auto border = box({size.width + grow, size.height + grow}, color, static_cast<GLubyte>(opacity), .6f + grow / 60);
+            m_mainLayer->addChildAtPosition(border, Anchor::Center, {0, 0}, false);
+            border->setZOrder(behind);
+        }
+        auto light = CCLayerGradient::create({120, 70, 220, 130}, {120, 70, 220, 0}); // falls from the top
+        light->setContentSize({size.width - 4, 150});
+        light->ignoreAnchorPointForPosition(false);
+        light->setAnchorPoint({.5f, 1});
+        light->setPosition({size.width / 2, size.height - 2});
+        m_mainLayer->addChild(light);
+
+        m_closeBtn->setScale(.7f);
+        m_closeBtn->m_baseScale = .7f;
+        auto logo = fitted(createModLogo(Mod::get()), 36);
+        logo->setPosition({36, 264});
+        m_mainLayer->addChild(logo);
+        logo->runAction(CCRepeatForever::create(CCSequence::create( // breathes
+            CCEaseSineInOut::create(CCScaleTo::create(1.6f, logo->getScale() * 1.07f)), CCEaseSineInOut::create(CCScaleTo::create(1.6f, logo->getScale())), nullptr)));
+        auto title = CCLabelBMFont::create("Genie", "bigFont.fnt");
+        title->setScale(.66f);
+        title->setAnchorPoint({0, .5f});
+        title->setPosition({60, 266});
+        m_mainLayer->addChild(title);
+        auto version = CCLabelBMFont::create(Mod::get()->getVersion().toVString().c_str(), "chatFont.fnt");
+        version->setID("version");
+        version->setScale(.55f);
+        version->setColor(kPink);
+        float const chip = version->getScaledContentWidth() + 12;
+        auto versionBack = box({chip, 14}, kPanel, 200, .3f);
+        versionBack->setPosition({68 + title->getScaledContentWidth() + chip / 2, 265});
+        version->setPosition(versionBack->getPosition() + CCPoint{0, .5f});
+        m_mainLayer->addChild(versionBack);
+        m_mainLayer->addChild(version);
+
+        auto stateBack = box({112, 20}, kPanel, 220, .4f);
+        stateBack->setPosition({364, 265});
+        m_mainLayer->addChild(stateBack);
+        m_dot = box({8, 8}, kGreen, 255, .2f);
+        m_dot->setPosition({318, 265});
+        m_mainLayer->addChild(m_dot);
+        m_state = CCLabelBMFont::create("", "bigFont.fnt");
+        m_state->setAnchorPoint({0, .5f});
+        m_state->setPosition({327, 266});
+        m_mainLayer->addChild(m_state);
+        auto gear = CCMenuItemExt::createSpriteExtra(icon("GJ_optionsBtn_001.png", 24), [](auto) { openSettingsPopup(Mod::get(), false); });
+        gear->setPosition({437, 265});
+        m_buttonMenu->addChild(gear);
+
+        auto side = box({96, kHeight}, kPanel, 200);
+        side->setPosition({10 + 48, 10 + kHeight / 2});
+        m_mainLayer->addChild(side);
+        m_tabs = CCMenu::create();
+        m_tabs->setPosition({0, 0});
+        m_mainLayer->addChild(m_tabs);
+
+        if (auto pl = PlayLayer::get(); pl && !pl->m_isPaused) { // the auto bot goes on behind the menu
+            PlatformToolbox::showCursor();
+            m_cursor = true;
+        }
+        scheduleUpdate();
+        return true;
+    }
+
+    void onClose(CCObject* sender) override {
+        tidy();
+        saveSettings();
+        if (auto pl = PlayLayer::get(); m_cursor && pl && !pl->m_isPaused) PlatformToolbox::hideCursor();
+        Popup::onClose(sender);
+    }
+
+    // if you type a different tick it might have to move in the list
+    void tidy() { if (std::exchange(m_sort, false)) g.macro.sort(); }
+
+    void update(float) override {
+        if (openTab >= 0 && openTab != s_tab) { s_tab = openTab; m_dirty = true; }
+        std::array<bool, 4> const shape{g.mode == Mode::Auto, autoStats.trimming, rendering(), runningCbf() != nullptr};
+        if (m_dirty || shape != m_shape) {
+            m_shape = shape;
+            m_dirty = false;
+            build();
+        }
+        for (auto& f : m_live) f();
+
+        auto [name, color] = rendering() ? std::pair{std::string("Rendering"), kPink}
+            : g.mode == Mode::Record ? std::pair{std::string("Recording"), ccColor3B{255, 90, 90}}
+            : g.mode == Mode::Play ? std::pair{std::string("Playing"), kGreen}
+            : g.mode == Mode::Auto ? std::pair{fmt::format("Auto {:.1f}%", autoPercent()), kYellow}
+            : std::pair{std::string("Ready"), kText};
+        m_state->setString(name.c_str());
+        m_state->limitLabelWidth(86, .34f, .1f);
+        m_dot->setColor(color);
+    }
+
+    // == parts
+
+    // closes the menu and unpauses
+    void go() {
+        auto pause = CCScene::get()->getChildByType<PauseLayer>(0);
+        onClose(nullptr);
+        if (pause) pause->onResume(nullptr);
+    }
+
+    // next group of rows. the note is on the right of the title
+    void card(float height, char const* title = nullptr, std::function<std::string()> note = {}) {
+        for (auto [grow, color] : {std::pair{2.f, kLine}, {0.f, kCard}}) {
+            auto back = box({kWidth + grow, height + grow}, color);
+            back->setPosition({kWidth / 2, m_top - height / 2});
+            m_body->addChild(back, -1);
+        }
+        m_y = m_top - (title ? 11 : height / 2);
+        if (title) {
+            float const end = kLeft + text(title, kLeft, kPink, .32f)->getScaledContentWidth() + 12;
+            if (note) {
+                auto label = text("", kWidth - 10, kYellow, .56f, "chatFont.fnt");
+                label->setAnchorPoint({1, .5f});
+                m_live.push_back([label, note, end] {
+                    label->setString(note().c_str());
+                    label->limitLabelWidth(kWidth - 10 - end, .56f, .1f);
+                });
+            }
+            m_y -= 21;
+        }
+        m_top -= height + 6;
+    }
+    CCMenuItemSpriteExtra* add(CCNode* sprite, float x, std::function<void()> f) {
+        auto item = CCMenuItemExt::createSpriteExtra(sprite, [f](auto) { f(); });
+        item->setPosition({x, m_y});
+        m_menu->addChild(item);
+        return item;
+    }
+    void button(std::string const& text, float x, float width, std::function<void()> f, bool enabled = true, bool strong = false, char const* frame = nullptr) {
+        add(pill(text, {width, 21}, strong ? kActive : kButton, enabled ? 255 : 80, frame), x + width / 2, std::move(f))->setEnabled(enabled);
+    }
+    CCLabelBMFont* text(std::string const& str, float x, ccColor3B color = kWhite, float scale = .64f, char const* font = nullptr) {
+        auto label = CCLabelBMFont::create(str.c_str(), font ? font : scale < .5f ? "bigFont.fnt" : "chatFont.fnt");
+        label->setAnchorPoint({0, .5f});
+        label->setScale(scale);
+        label->setColor(color);
+        label->setPosition({x, m_y});
+        m_body->addChild(label);
+        return label;
+    }
+    void live(std::function<std::string()> f, float x, ccColor3B color = kText, float scale = .6f, char const* font = nullptr) {
+        auto label = text("", x, color, scale, font);
+        m_live.push_back([label, f, x, scale] {
+            label->setString(f().c_str());
+            label->limitLabelWidth(kWidth - x - 10, scale, .1f);
+        });
+    }
+    // first line goes in the current row
+    void wrapped(std::string const& str, float x = kLeft, ccColor3B color = kText) {
+        if (str.empty()) return;
+        auto area = SimpleTextArea::create(str, "chatFont.fnt", .58f, kWidth - x - 10);
+        area->setColor({color.r, color.g, color.b, 255});
+        area->setAnchorPoint({0, 1});
+        area->setPosition({x, m_y + 6});
+        m_body->addChild(area);
+        m_y -= area->getScaledContentHeight();
+    }
+    void nothing(char const* str) { // in an empty list
+        auto label = text(str, kWidth / 2, kText, .62f);
+        label->setAnchorPoint({.5f, .5f});
+        label->limitLabelWidth(kWidth - 20, .62f, .1f);
+    }
+    void toggle(char const* name, float x, bool on, std::function<void(bool)> f, bool enabled = true, float width = kColumn) {
+        auto item = CCMenuItemExt::createToggler(switchSprite(true), switchSprite(false), [f](CCMenuItemToggler* t) { f(!t->isToggled()); });
+        item->toggle(on);
+        item->setEnabled(enabled);
+        item->setPosition({x + width - 14, m_y});
+        m_menu->addChild(item);
+        text(name, x, enabled ? kWhite : kText)->limitLabelWidth(width - 34, .64f, .1f);
+    }
+    void toggle(char const* name, float x, bool& value, bool enabled = true) {
+        toggle(name, x, value, [&value](bool on) { value = on; }, enabled);
+    }
+    void setting(char const* name, float x, char const* key) {
+        toggle(name, x, Mod::get()->getSettingValue<bool>(key), [key](bool on) { Mod::get()->setSettingValue<bool>(key, on); });
+    }
+    template <class T>
+    void slider(char const* name, T& value, float min, float max, float step, std::function<std::string(T)> show, char const* key = nullptr) { // key: of the mod setting it belongs to
+        text(name, kLeft);
+        auto label = text(show(value), kWidth - 10, kYellow);
+        label->setAnchorPoint({1, .5f});
+        auto thumb = [](ccColor3B color) {
+            auto s = CCSprite::create("square02b_001.png");
+            s->setScale(14 / s->getContentHeight());
+            s->setColor(color);
+            return s;
+        };
+        auto back = box({170, 9}, kPanel, 255, .2f);
+        back->setPosition({92 + 85, m_y});
+        m_body->addChild(back, -1);
+        // gds grooves are frames that go ON TOP of the bar. ok
+        auto node = SliderNode::createCustom(thumb(kPink), thumb(kWhite), box({170, 9}, kPanel, 0, .2f), "square.png", [&value, label, show, key](SliderNode*, float v) {
+            value = static_cast<T>(std::is_integral_v<T> ? std::lround(v) : v);
+            label->setString(show(value).c_str());
+            if (key) Mod::get()->setSettingValue<double>(key, value);
+        });
+        node->getBar()->setColor(kActive);
+        node->setContentSize({170, 9});
+        node->setMin(min);
+        node->setMax(max);
+        node->setSnapStep(step);
+        node->setValue(static_cast<float>(value));
+        node->setAnchorPoint({0, .5f});
+        node->setPosition({92, m_y});
+        m_body->addChild(node);
+    }
+    void arrow(bool left, float x, std::function<void()> f) {
+        auto sprite = CCSprite::createWithSpriteFrameName("navArrowBtn_001.png");
+        sprite->setScale(.3f);
+        sprite->setFlipX(left);
+        sprite->setColor(kPink);
+        add(sprite, x, std::move(f));
+    }
+    void choice(char const* name, std::vector<std::string> const& options, int at, std::function<void(int)> f) {
+        text(name, kLeft);
+        int const n = static_cast<int>(options.size());
+        auto back = box({kWidth - 102, 18}, kPanel, 255, .3f);
+        back->setPosition({(92 + kWidth - 10) / 2, m_y});
+        m_body->addChild(back, -1);
+        arrow(true, 102, [=, this] { f((at + n - 1) % n); m_dirty = true; });
+        arrow(false, kWidth - 20, [=, this] { f((at + 1) % n); m_dirty = true; });
+        auto label = text(options[at], (92 + kWidth - 10) / 2, kYellow);
+        label->setAnchorPoint({.5f, .5f});
+    }
+    void color(char const* name, float x, char const* key) {
+        auto const now = Mod::get()->getSettingValue<ccColor3B>(key);
+        text(name, x)->limitLabelWidth(kColumn - 40, .64f, .1f);
+        auto swatch = CCNode::create();
+        swatch->setContentSize({30, 15});
+        for (auto [size, c] : {std::pair{CCSize{30, 15}, kWhite}, {CCSize{27, 12}, now}}) swatch->addChildAtPosition(box(size, c, 255, .25f), Anchor::Center, {0, 0}, false);
+        add(swatch, x + kColumn - 15, [this, key, now] {
+            auto popup = ColorPickPopup::create(now);
+            popup->setCallback([key](ccColor4B const& c) {
+                Mod::get()->setSettingValue<ccColor3B>(key, {c.r, c.g, c.b});
+                if (s_menu) s_menu->m_dirty = true;
+            });
+            popup->show();
+        });
+    }
+    TextInput* input(float x, float width, std::string const& value, char const* hint, CommonFilter filter, std::function<void(std::string const&)> f) {
+        auto node = TextInput::create(width / .7f, hint, "chatFont.fnt");
+        node->setScale(.7f);
+        node->setCommonFilter(filter);
+        node->setString(value);
+        node->setCallback([f](std::string const& s) { f(s); });
+        node->setPosition({x + width / 2, m_y});
+        m_body->addChild(node);
+        return node;
+    }
+    void pager(int& page, int pages, float x) {
+        page = std::clamp(page, 0, std::max(0, pages - 1));
+        if (pages < 2) return;
+        text(fmt::format("{}/{}", page + 1, pages), x + 32, kText)->setAnchorPoint({.5f, .5f});
+        arrow(true, x + 6, [&page, this] { page--; m_dirty = true; });
+        arrow(false, x + 58, [&page, pages, this] { page = page + 1 < pages ? page + 1 : 0; m_dirty = true; });
+    }
+    void row(float height = 24) { m_y -= height; }
+
+    // == tabs
+
+    void build() {
+        tidy();
+        m_live.clear();
+        if (m_body) m_body->removeFromParent();
+        m_body = CCNode::create();
+        m_mainLayer->addChild(m_body);
+        m_menu = CCMenu::create();
+        m_menu->setPosition({0, 0});
+        m_body->addChild(m_menu);
+        CCPoint const at{460 - 10 - kWidth, 10};
+        m_body->setPosition(at);
+        if (std::exchange(m_built, s_tab) != s_tab) { // slides in
+            m_body->setPositionX(at.x + 16);
+            m_body->runAction(CCEaseExponentialOut::create(CCMoveTo::create(.3f, at)));
+        }
+
+        static constexpr std::pair<char const*, char const*> tabs[] = {{"Bot", "gj_robotBtn_on_001.png"}, {"Auto Bot", nullptr}, {"Physics", "GJ_timeIcon_001.png"},
+            {"Render", "GJ_adVideoBtn_001.png"}, {"Hacks", "GJ_hammerIcon_001.png"}, {"Editor", "GJ_sortIcon_001.png"}};
+        m_tabs->removeAllChildren();
+        for (int i = 0; i < 6; i++) {
+            bool const on = i == s_tab;
+            auto node = CCNode::create();
+            node->setContentSize({88, 32});
+            if (on) {
+                node->addChildAtPosition(box({88, 32}, shade(kActive, .55f), 255, .3f), Anchor::Center, {0, -2}, false);
+                node->addChildAtPosition(box({88, 32}, kActive, 255, .3f), Anchor::Center, {0, 0}, false);
+                node->addChildAtPosition(box({84, 14}, kWhite, 32, .2f), Anchor::Center, {0, 7}, false);
+            }
+            node->addChildAtPosition(tabs[i].second ? icon(tabs[i].second, tabs[i].second[3] == 'a' ? 14 : 18) : fitted(createModLogo(Mod::get()), 20), Anchor::Left, {16, 0}, false);
+            auto label = CCLabelBMFont::create(tabs[i].first, "bigFont.fnt");
+            label->setAnchorPoint({0, .5f});
+            label->setColor(on ? kWhite : kText);
+            label->limitLabelWidth(54, .36f, .1f);
+            node->addChildAtPosition(label, Anchor::Left, {30, 1}, false);
+            auto item = CCMenuItemExt::createSpriteExtra(node, [this, i](auto) { s_tab = i; m_dirty = true; });
+            item->m_scaleMultiplier = 1.08f;
+            item->setPosition({58, 215 - i * 36.5f});
+            m_tabs->addChild(item);
+        }
+
+        m_top = kHeight;
+        if (s_tab < 3 && !g.conflict.empty()) {
+            card(80, "Genie is blocked");
+            wrapped(g.conflict, kLeft, kYellow);
+        }
+        else if (auto cbf = runningCbf(); cbf && s_tab < 3) {
+            card(108, "Click Between Frames is on");
+            wrapped("It crashes the game together with a bot, so Genie stays off until you turn it off.", kLeft, kYellow);
+            row(20);
+            button("Turn it off", kLeft, 120, [cbf] { cbf->setSettingValue<bool>("soft-toggle", true); }, true, true);
+        }
+        else switch (s_tab) {
+            case 0: botTab(); break;
+            case 1: autoTab(); break;
+            case 2: physicsTab(); break;
+            case 3: renderTab(); break;
+            case 4: hacksTab(); break;
+            case 5: editorTab(); break;
+        }
+    }
+
+    static char const* ending() { return s_packed ? ".gdr" : ".gdr.json"; }
+    void save() {
+        auto r = saveMacro(s_name, s_packed);
+        s_status = r ? "Saved " + s_name + ending() : r.unwrapErr();
+        m_dirty = true;
+    }
+
+    void botTab() {
+        card(82, "Mode", [] { return fmt::format("{} inputs, {:.0f} TPS{}", g.macro.inputs.size(), g.macro.tps, g.macro.legacy ? ", 2.1 physics" : ""); });
+        auto mode = [&](char const* name, float x, Mode m) {
+            button(name, x, 102, [this, m] {
+                if (g.mode == m) return;
+                setMode(m);
+                m_dirty = true;
+                if (m != Mode::Off && PlayLayer::get()) go();
+            }, m != Mode::Play || !g.macro.inputs.empty(), g.mode == m);
+        };
+        mode("Off", 10, Mode::Off); mode("Record", 118, Mode::Record); mode("Play", 226, Mode::Play);
+        row(27);
+        choice("Players", {"Record both", "Record P1, P2 plays back", "Record P2, P1 plays back"}, g.overdub + 1, [](int i) { g.overdub = i - 1; });
+
+        card(52, "Macro", [] { return s_status; });
+        if (s_name.empty()) s_name = g.macro.level;
+        input(kLeft, 124, s_name, "Name of the macro", CommonFilter::Name, [](std::string const& s) { s_name = s; });
+        button(ending(), 141, 62, [this] { // what Save writes
+            Mod::get()->setSavedValue("packed", s_packed = !s_packed);
+            m_dirty = true;
+        });
+        button("Save", 209, 58, [this] {
+            if (!std::filesystem::exists(macroDir() / (s_name + ending()))) return save();
+            createQuickPopup("Overwrite", fmt::format("<cy>{}{}</c> exists already. Replace it?", s_name, ending()), "Cancel", "Replace", [this](auto, bool yes) { if (yes && s_menu == this) save(); });
+        }, !g.macro.inputs.empty(), true);
+        button("Folder", 273, 55, [] { file::openFolder(macroDir()); });
+
+        std::vector<std::filesystem::path> files;
+        std::error_code ec;
+        for (auto& e : std::filesystem::directory_iterator(macroDir(), ec))
+            if (e.path().extension() == ".json" || e.path().extension() == ".gdr") files.push_back(e.path());
+        card(82, "Saved macros");
+        if (files.empty()) {
+            row(8);
+            return nothing("Nothing here yet. Record a level or let the Auto Bot beat it.");
+        }
+        m_y += 21;
+        pager(s_macroPage, (static_cast<int>(files.size()) + 3) / 4, kWidth - 74);
+        m_y -= 21;
+        for (int i = s_macroPage * 4; i < std::min<int>(files.size(), s_macroPage * 4 + 4); i++) {
+            auto name = utils::string::pathToString(files[i].filename());
+            auto base = name.substr(0, name.rfind(name.ends_with(".gdr.json") ? ".gdr.json" : name.ends_with(".gdr") ? ".gdr" : ".json"));
+            if (!name.ends_with(".gdr")) name = base; // the usual ones without the ending
+            button(name, i % 2 ? 173 : kLeft, 155, [this, name, base, path = files[i]] {
+                if (g.mode != Mode::Off) setMode(Mode::Off);
+                auto r = loadMacro(path);
+                s_status = r ? "Loaded " + name : r.unwrapErr();
+                if (r) s_name = base;
+                m_dirty = true;
+            });
+            if (i % 2) row(26);
+        }
+    }
+
+    void look() {
+        struct Preset { char const* name; ccColor3B path, failed; };
+        static constexpr Preset presets[] = {{"Rose gold", {255, 150, 185}, {200, 175, 255}}, {"Bubblegum", {255, 115, 205}, {165, 205, 255}}, {"Peach", {255, 175, 130}, {255, 165, 200}},
+                                             {"Mint", {140, 245, 200}, {175, 190, 255}}, {"Sky", {130, 205, 255}, {200, 175, 255}}, {"Gold", {255, 208, 80}, {150, 105, 235}}};
+        auto mod = Mod::get();
+        std::vector<std::string> names;
+        int const count = static_cast<int>(std::size(presets));
+        int at = count;
+        for (auto& p : presets) {
+            if (p.path == mod->getSettingValue<ccColor3B>("path-color") && p.failed == mod->getSettingValue<ccColor3B>("failed-color")) at = static_cast<int>(names.size());
+            names.push_back(p.name);
+        }
+        if (at == count) names.push_back("Custom");
+        choice("Colors", names, at, [mod, count](int i) {
+            auto& p = presets[i % count];
+            mod->setSettingValue<ccColor3B>("path-color", p.path);
+            mod->setSettingValue<ccColor3B>("failed-color", p.failed);
+        });
+        row(21);
+        color("Best path", kLeft, "path-color");
+        color("Failed paths", kRight, "failed-color");
+        row(21);
+        auto times = [](double v) { return fmt::format("{:.1f}x", v); };
+        slider<double>("Thickness", g.pathWidth, .5f, 3, .1f, times, "path-width");
+        row(21);
+        slider<double>("Glow", g.pathGlow, 0, 3, .1f, times, "path-glow");
+        row(21);
+        slider<double>("Failed fade", g.failedFade, .3f, 4, .1f, [](double v) { return fmt::format("{:.1f} s", v); }, "failed-fade");
+        row(21);
+        slider<double>("Camera", g.cameraSpeed, .5f, 15, .5f, times, "auto-camera-speed");
+        row(21);
+        setting("Sparkles", kLeft, "sparkles");
+        setting("Target highlights", kRight, "highlights");
+    }
+
+    void autoTab() {
+        static constexpr float kText0 = 92;
+        bool const on = g.mode == Mode::Auto;
+        if (!s_look) status(on, kText0);
+        card(s_look ? kHeight : 84, "Options");
+        float const first = std::exchange(m_y, m_y + 21);
+        add(pill(s_look ? "Less" : "Look", {62, 16}, kButton, 255, "GJ_optionsBtn_001.png"), kWidth - 41, [this] { s_look = !s_look; m_dirty = true; });
+        m_y = first;
+        setting("Smooth camera", kLeft, "auto-camera");
+        setting("Percent label", kRight, "auto-label");
+        row(s_look ? 21 : 26);
+        setting("Shorten when solved", kLeft, "auto-shorten");
+        toggle("Auto TPS", kRight, g.autoTps, !on);
+        if (s_look) { row(25); look(); }
+    }
+
+    void status(bool on, float kText0) {
+        card(138);
+        float const middle = m_y;
+        auto logo = fitted(createModLogo(Mod::get()), 66);
+        logo->setPosition({46, middle});
+        m_body->addChild(logo);
+        if (on) logo->runAction(CCRepeatForever::create(CCSequence::create( // thinks
+            CCEaseSineInOut::create(CCScaleTo::create(.5f, logo->getScale() * 1.08f)), CCEaseSineInOut::create(CCScaleTo::create(.5f, logo->getScale())), nullptr)));
+        if (on) {
+            m_y = middle + 48;
+            live([] { return percentText(autoPercent()); }, kText0, kWhite, .56f, "bigFont.fnt");
+            row(25);
+            float const width = kWidth - kText0 - 12;
+            for (bool full : {true, false}) {
+                auto bar = box({full ? width : 12, 12}, full ? kPanel : kActive, 255, .25f);
+                bar->setAnchorPoint({0, .5f});
+                bar->setPosition({kText0, m_y});
+                m_body->addChild(bar);
+                if (!full) m_live.push_back([bar, width] {
+                    float const part = autoStats.trimming ? static_cast<float>(autoStats.trimAt) / std::max<size_t>(1, autoStats.inputs) : autoStats.best / 100;
+                    bar->setContentWidth(std::max(12.f, width * std::min(1.f, part)));
+                });
+            }
+            row(20);
+            live(autoText, kText0, kWhite);
+            row(15);
+            live([] { return autoStats.trimming ? std::string("Stop keeps the last macro that was checked") : autoStats.lastDeath.empty() ? "" : "Last death: " + autoStats.lastDeath; }, kText0);
+            m_y = middle - 48;
+            button("Stop", kText0, 74, [this] { setMode(Mode::Off); m_dirty = true; }, true, true);
+            if (autoStats.trimming) button("Finish now", 172, 154, finishTrimming);
+        }
+        else {
+            bool const inLevel = PlayLayer::get() != nullptr;
+            m_y = middle + 48;
+            text(inLevel ? "Let Genie beat this level" : "Open a level first", kText0, kWhite, .42f);
+            row(25);
+            if (autoStats.result.empty()) wrapped("It plays the level over and over, keeps what survives and writes the macro for you. Nothing is saved to your progress.", kText0);
+            else wrapped(autoStats.result, kText0, kYellow);
+            m_y = middle - 48;
+            button("Start Auto Bot", kText0, 128, [this] {
+                auto start = [this] { setMode(Mode::Auto); m_dirty = true; if (g.mode == Mode::Auto) go(); };
+                if (g.macro.inputs.empty()) return start();
+                createQuickPopup("Start Auto Bot", "This replaces the <cy>current macro</c>. Save it first if you want to keep it.", "Cancel", "Start", [this, start](auto, bool yes) { if (yes && s_menu == this) start(); });
+            }, inLevel, true);
+            button("Shorten macro", 226, 102, [this] { shortenMacro(); m_dirty = true; if (g.mode == Mode::Auto) go(); }, inLevel && !g.macro.inputs.empty());
+        }
+    }
+
+    void physicsTab() {
+        bool const free = g.mode == Mode::Off; // a macro is only valid for the physics it was made with
+        card(126, "Tick rate", [free] { return free ? g.tpsReason : std::string("Turn the bot off to change this"); });
+        text("TPS", kLeft);
+        if (free) input(48, 112, fmt::format("{:.0f}", g.tps), "240", CommonFilter::Uint, [](std::string const& s) {
+            g.tps = std::clamp(numFromString<double>(s).unwrapOr(240), 1.0, kMaxTps);
+            g.tpsReason.clear();
+        });
+        else text(fmt::format("{:.0f}", g.tps), 48, kYellow);
+        button("Pick for this level", kRight, kColumn, [this] { pickTps(); m_dirty = true; }, free && PlayLayer::get());
+        row(28);
+        toggle("Auto TPS", kLeft, g.autoTps, free);
+        row(22);
+        wrapped("Picks the rate when you record or start the Auto Bot. It reads the level's description first, then its tightest gaps.");
+
+        card(96, "Game version");
+        toggle("2.1 physics", kLeft, g.legacy, [](bool on) { g.legacy = on; restartLevel(); }, free);
+        row(22);
+        wrapped("For old levels. Turns off the 2.2 changes and steps like 2.1 did, at least 4 times per frame with the TPS as frame rate.");
+    }
+
+    void hacksTab() {
+        card(34);
+        slider<float>("Speed", g.speed, .05f, 4, .05f, [](float v) { return fmt::format("{:.2f}x", v); });
+
+        card(100, "Tools");
+        toggle("Noclip", kLeft, g.noclip);
+        toggle("Frame stepper", kRight, g.stepper);
+        row();
+        toggle("Trajectory", kLeft, g.trajectory);
+        toggle("Hitboxes", kRight, g.hitboxes);
+        row();
+        toggle("Status label", kLeft, g.labels);
+        text("Keys: see the gear", kRight, kText);
+
+        card(82, "Autoclicker");
+        m_y += 21;
+        toggle("", kRight, g.autoclick);
+        m_y -= 21;
+        auto ticks = [](int v) { return fmt::format("{} ticks", v); };
+        slider<int>("Hold", g.clickHold, 1, 240, 1, ticks);
+        row();
+        slider<int>("Release", g.clickRelease, 1, 240, 1, ticks);
+    }
+
+    void renderTab() {
+        if (rendering()) {
+            card(100);
+            row(-28);
+            live([] { return fmt::format("Rendering {:.1f}%", PlayLayer::get() ? PlayLayer::get()->getCurrentPercent() : 0.f); }, kLeft, kWhite, .5f, "bigFont.fnt");
+            row(26);
+            live(renderStatus, kLeft);
+            row(28);
+            return button("Stop and keep the video", kLeft, 180, stopRender, true, true);
+        }
+        static auto ffmpeg = findFfmpeg();
+        if (ffmpeg.empty()) {
+            card(110, "Rendering needs ffmpeg");
+            wrapped("Download a build, put ffmpeg.exe from its bin folder into Genie's folder and check again.");
+            row(22);
+            button("Download page", kLeft, 104, [] { web::openLinkInBrowser("https://www.gyan.dev/ffmpeg/builds/"); });
+            button("Genie's folder", 120, 104, [] { file::openFolder(Mod::get()->getConfigDir()); });
+            return button("Check again", 230, 98, [this] { ffmpeg = findFfmpeg(); m_dirty = true; }, true, true);
+        }
+        card(148, "Video");
+        static constexpr int heights[] = {720, 1080, 1440, 2160};
+        choice("Resolution", {"720p", "1080p", "1440p", "2160p (4K)"}, static_cast<int>(std::find(heights, std::end(heights) - 1, g.videoHeight) - heights), [](int i) { g.videoHeight = heights[i]; });
+        row();
+        slider<int>("FPS", g.videoFps, 30, 240, 10, [](int v) { return fmt::format("{}", v); });
+        row();
+        slider<int>("Bitrate", g.videoBitrate, 5, 150, 5, [](int v) { return fmt::format("{} Mbit", v); });
+        row();
+        choice("Encoder", {"H.264, processor", "H.264, NVIDIA", "H.264, AMD", "H.264, Intel"}, std::clamp(g.videoEncoder, 0, 3), [](int i) { g.videoEncoder = i; });
+        row();
+        text("ffmpeg args", kLeft);
+        input(92, kWidth - 102, g.videoArgs, "optional", CommonFilter::Any, [](std::string const& s) { g.videoArgs = s; });
+
+        card(74);
+        row(-19);
+        button("Render the macro", kLeft, 156, [this] { startRender(); m_dirty = true; if (rendering()) go(); }, PlayLayer::get() && !g.macro.inputs.empty() && g.mode != Mode::Auto, true);
+        button("Open videos", 172, 156, [] { file::openFolder(videoDir()); });
+        row(24);
+        wrapped(renderStatus().empty() ? "Plays the macro from 0% into an MP4 with sound. The picture has the shape of the game window." : renderStatus());
+    }
+
+    void editorTab() {
+        static constexpr int kRows = 6;
+        auto& v = g.macro.inputs;
+        bool const free = g.mode != Mode::Auto && g.mode != Mode::Record;
+        card(34);
+        button("Add input", kLeft, 84, [this, &v] {
+            v.push_back({v.empty() ? 0 : v.back().frame + 1, 1, false, v.empty() || !v.back().down});
+            s_inputPage = static_cast<int>(v.size() - 1) / kRows;
+            m_dirty = true;
+        }, free, true);
+        button("Clear all", 100, 78, [this, &v] {
+            createQuickPopup("Clear all", "Remove <cr>every input</c> of the current macro?", "Cancel", "Clear", [this, &v](auto, bool yes) { if (yes && s_menu == this) { v.clear(); m_dirty = true; } });
+        }, free && !v.empty());
+        text(fmt::format("{} inputs", v.size()), 188, kYellow)->limitLabelWidth(70, .64f, .1f);
+        pager(s_inputPage, (static_cast<int>(v.size()) + kRows - 1) / kRows, kWidth - 74);
+
+        card(188, "Tick");
+        if (!free || v.empty()) {
+            row(66);
+            return nothing(free ? "No inputs. Load a macro, record one or add an input." : "Stop the bot to edit the macro.");
+        }
+        m_y += 21;
+        for (auto [name, x] : {std::pair{"Button", 108.f}, {"Player 2", 184.f}, {"Down", 246.f}}) text(name, x, kPink, .32f);
+        m_y -= 20;
+        for (size_t i = s_inputPage * kRows; i < std::min<size_t>(v.size(), (s_inputPage + 1) * kRows); i++) {
+            input(kLeft, 86, fmt::format("{}", v[i].frame), "0", CommonFilter::Uint, [this, &v, i](std::string const& s) {
+                if (i >= v.size()) return;
+                v[i].frame = numFromString<int>(s).unwrapOr(0);
+                m_sort = true;
+            });
+            static constexpr char const* names[] = {"Jump", "Left", "Right"};
+            button(names[v[i].button - 1], 108, 62, [this, &v, i] { v[i].button = v[i].button % 3 + 1; m_dirty = true; });
+            toggle("", 184, v[i].p2, [&v, i](bool on) { v[i].p2 = on; }, true, 34);
+            toggle("", 246, v[i].down, [&v, i](bool on) { v[i].down = on; }, true, 34);
+            add(icon("GJ_deleteIcon_001.png", 14), 312, [this, &v, i] { v.erase(v.begin() + i); m_dirty = true; });
+            row(26.5f);
+        }
+    }
+
+public:
+    static void toggleOpen() {
+        if (s_menu) return s_menu->onClose(nullptr);
+        if (auto pl = PlayLayer::get(); pl && !pl->m_isPaused && g.mode != Mode::Auto && !rendering()) pl->pauseGame(false);
+        auto menu = new Menu();
+        if (!menu->init()) { delete menu; return; }
+        menu->autorelease();
+        menu->show();
+    }
+};
+
+// == setup
+
+// every frame, everywhere
+class Ticker : public CCObject {
+public:
+    void update(float) override {
+        readModSettings();
+        applyAudio();
+        applyVsync();
+        updateLabels();
+    }
+};
+
+void setupUI() {
+    loadSettings();
+    auto bind = [](char const* key, auto action) {
+        listenForKeybindSettingPresses(key, [action](Keybind const&, bool down, bool repeat, double) {
+            if (down) action(repeat);
+            return ListenerResult::Propagate;
+        });
+    };
+    bind("key-menu", [](bool repeat) { if (!repeat) Menu::toggleOpen(); });
+    bind("key-stepper", [](bool repeat) { if (!repeat) g.stepper = !g.stepper; });
+    bind("key-step", [](bool) { if (g.stepper) g.stepRequests++; });
+    Loader::get()->queueInMainThread([] { CCScheduler::get()->scheduleUpdateForTarget(new Ticker(), 0, false); });
+}
+
+struct $modify(PauseLayer) {
+    static void onModify(auto& self) { (void)self.setHookPriorityAfterPost("PauseLayer::customSetup", "geode.node-ids"); }
+
+    void customSetup() {
+        PauseLayer::customSetup();
+        if (!Mod::get()->getSettingValue<bool>("pause-button")) return;
+        auto logo = createModLogo(Mod::get());
+        logo->setScale(32 / logo->getContentHeight());
+        auto item = CCMenuItemExt::createSpriteExtra(logo, [](auto) { Menu::toggleOpen(); });
+        item->setID("menu-button"_spr);
+        if (auto menu = getChildByID("right-button-menu")) {
+            menu->addChild(item);
+            menu->updateLayout();
+            return;
+        }
+        auto menu = CCMenu::createWithItem(item);
+        menu->setPosition({CCDirector::get()->getWinSize().width - 28, 60});
+        addChild(menu, 10);
+    }
+};
+
+} // namespace genie
+
+$on_mod(Loaded) { genie::setupUI(); }
