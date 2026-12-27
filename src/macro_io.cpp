@@ -21,6 +21,8 @@ Result<> saveMacro(std::string const& name, bool packed) {
     auto inputs = matjson::Value::array();
     for (auto& i : g.macro.inputs)
         inputs.push(matjson::makeObject({{"frame", i.frame}, {"btn", i.button}, {"2p", i.p2}, {"down", i.down}}));
+    auto flight = matjson::Value::array(); // four numbers per point, in tenths
+    for (auto& point : g.macro.path) for (float v : point) flight.push(static_cast<int>(std::lround(v * 10)));
     int const last = g.macro.inputs.empty() ? 0 : g.macro.inputs.back().frame;
     auto json = matjson::makeObject({
         {"gameVersion", 2.2081}, {"version", 1.0}, {"description", ""}, {"author", ""},
@@ -28,7 +30,7 @@ Result<> saveMacro(std::string const& name, bool packed) {
         {"seed", static_cast<int64_t>(g.macro.seed)}, {"coins", 0}, {"ldm", false},
         {"bot", matjson::makeObject({{"name", "genie"}, {"version", Mod::get()->getVersion().toNonVString()}})},
         {"level", matjson::makeObject({{"id", g.macro.levelID}, {"name", g.macro.level}})},
-        {"genie", matjson::makeObject({{"legacyPhysics", g.macro.legacy}})},
+        {"genie", matjson::makeObject({{"legacyPhysics", g.macro.legacy}, {"path", flight}})},
         {"inputs", inputs},
     });
     // write beside the target, then swap, so a crash cannot leave half a macro
@@ -72,6 +74,11 @@ Result<> loadMacro(std::filesystem::path const& path) {
         m.inputs.push_back(in);
     }
     m.sort();
+    if (auto const& flight = json["genie"]["path"]; flight.isArray()) {
+        std::array<float, 4> point{};
+        int k = 0;
+        for (auto& v : flight) if (point[k++] = static_cast<float>(v.asDouble().unwrapOr(0) / 10); k == 4) m.path.push_back(point), k = 0;
+    }
     g.macro = std::move(m);
     return Ok();
 }

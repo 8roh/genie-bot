@@ -52,6 +52,14 @@ static void solve() {
     auto r = off;
     for (auto hold : again.route()) if (!r.dead && !r.done) sim::Sim(*w, r).tick(hold);
     CHECK(r.done && !r.dead);
+    // most of a plan: goes on from its end instead of looking for all of it again
+    sim::Solver most(w, off, {.threads = 2, .rest = {way.begin() + 100, way.begin() + 1100}});
+    while (most.result() == sim::Solver::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(most.result() == sim::Solver::Solved && most.ticks() * 2 < solver.ticks());
+    most.stop();
+    r = off;
+    for (auto hold : most.route()) if (!r.dead && !r.done) sim::Sim(*w, r).tick(hold);
+    CHECK(r.done && !r.dead);
     // a plan that stops halfway is no way to the end
     sim::Solver half(w, off, {.threads = 2, .rest = {way.begin() + 100, way.begin() + 300}});
     while (half.result() == sim::Solver::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -62,6 +70,20 @@ static void solve() {
 }
 
 // An orb on the ground takes every click for a dash. A second one within the same tick jumps.
+// what gets drawn in the editor
+static void path() {
+    Macro m;
+    m.tps = 480;
+    for (int f = 0; f < 80; f++) m.trace(f, {f * 1.f, 100, Macro::kNobody, Macro::kNobody});
+    CHECK(m.path.size() == 10 && m.path[9][0] == 72);
+    for (int f = 0; f < 20; f++) m.trace(f, {f * 1.f, 100, Macro::kNobody, Macro::kNobody}); // played again, left early
+    CHECK(m.path.size() == 10);
+    m.trace(16, {16, 130, Macro::kNobody, Macro::kNobody}); // another way from here on
+    CHECK(m.path.size() == 3 && m.path[2][1] == 130);
+    m.trace(64, {64, 100, 0, 0}); // a start in the middle of nowhere is no part of it
+    CHECK(m.path.size() == 3);
+}
+
 static void trap() {
     sim::World w;
     w.objects.resize(2);
@@ -285,6 +307,7 @@ static void triggers() {
 }
 
 int main() {
+    path();
     solve();
     trap();
     elsewhere();

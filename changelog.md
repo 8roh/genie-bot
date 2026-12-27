@@ -1,5 +1,16 @@
 # v0.1.0-alpha
 
+- Auto Bot is called **Pathfinder** now
+- Gets much further in levels like Carmine Bullet, though it does not beat that one yet: one flight shows it the whole level, because orbs and teleports that turn it around no longer end that flight, and it hits speed portals on the same tick as a real run
+- After a mistake it goes on from the plan it had, also when that plan was not finished, and checks long plans in the game earlier
+- Keeps enough ways open that can still open a gate far ahead
+- **Path in the editor**: the level editor shows where the loaded macro flies, both players, with every click. It is saved with the macro. The menu opens in the editor too, from its pause menu
+- Finds out which TPS a level needs before it starts flying: the one named in the description, or it tries the level in its simulation and goes up to 480 or 960 when there is no way through
+- Fixed the bot still running after you left the level with the Edit button: the next level or the next run started broken
+- Fixed: a solved macro was lost when you left while it was being shortened, the raised TPS stayed after quitting, and Play blocked the buttons in another level
+
+# v0.1.7-dev-alpha
+
 - The smooth camera no longer moves the invisible floor and ceiling in some ship parts. It made good routes fail for no visible reason
 - It no longer keeps dying at the same spot forever because it took a plan that stops halfway for a finished one
 - Knows secret orbs that switch off a spike further ahead, like in GRIEF, and takes them when there is no other way

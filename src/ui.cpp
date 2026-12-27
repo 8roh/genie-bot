@@ -2,6 +2,7 @@
 #include <Geode/binding/PauseLayer.hpp>
 #include <Geode/binding/PlatformToolbox.hpp>
 #include <Geode/loader/SettingV3.hpp>
+#include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/ui/NineSlice.hpp>
@@ -126,7 +127,7 @@ static CCNode* switchSprite(bool on) {
     return node;
 }
 
-static std::string percentText(float percent) { return fmt::format("Auto Bot: {:.2f}%", percent); }
+static std::string percentText(float percent) { return fmt::format("Pathfinder: {:.2f}%", percent); }
 static float autoPercent() { return autoStats.trimming ? 100.f : autoStats.best; } // solved: only shortening is left
 static std::string autoText() {
     if (autoStats.trimming) return fmt::format("Solved! Removing useless inputs, {} left", autoStats.inputs);
@@ -320,7 +321,7 @@ class Menu : public Popup {
         m_tabs->setPosition({0, 0});
         m_mainLayer->addChild(m_tabs);
 
-        if (auto pl = PlayLayer::get(); pl && !pl->m_isPaused) { // the auto bot goes on behind the menu
+        if (auto pl = PlayLayer::get(); pl && !pl->m_isPaused) { // the pathfinder goes on behind the menu
             PlatformToolbox::showCursor();
             m_cursor = true;
         }
@@ -543,7 +544,7 @@ class Menu : public Popup {
             m_body->runAction(CCEaseExponentialOut::create(CCMoveTo::create(.3f, at)));
         }
 
-        static constexpr std::pair<char const*, char const*> tabs[] = {{"Bot", "gj_robotBtn_on_001.png"}, {"Auto Bot", nullptr}, {"Physics", "GJ_timeIcon_001.png"},
+        static constexpr std::pair<char const*, char const*> tabs[] = {{"Bot", "gj_robotBtn_on_001.png"}, {"Pathfinder", nullptr}, {"Physics", "GJ_timeIcon_001.png"},
             {"Render", "GJ_adVideoBtn_001.png"}, {"Hacks", "GJ_hammerIcon_001.png"}, {"Editor", "GJ_sortIcon_001.png"}};
         m_tabs->removeAllChildren();
         for (int i = 0; i < 6; i++) {
@@ -629,7 +630,7 @@ class Menu : public Popup {
         card(82, "Saved macros");
         if (files.empty()) {
             row(8);
-            return nothing("Nothing here yet. Record a level or let the Auto Bot beat it.");
+            return nothing("Nothing here yet. Record a level or let the Pathfinder beat it.");
         }
         m_y += 21;
         pager(s_macroPage, (static_cast<int>(files.size()) + 3) / 4, kWidth - 74);
@@ -641,7 +642,7 @@ class Menu : public Popup {
             button(name, i % 2 ? 173 : kLeft, 155, [this, name, base, path = files[i]] {
                 if (g.mode != Mode::Off) setMode(Mode::Off);
                 auto r = loadMacro(path);
-                s_status = r ? "Loaded " + name : r.unwrapErr();
+                s_status = r ? "Loaded " + name + (g.macro.path.empty() ? ", play it once to see its path in the editor" : "") : r.unwrapErr();
                 if (r) s_name = base;
                 m_dirty = true;
             });
@@ -739,10 +740,10 @@ class Menu : public Popup {
             if (autoStats.result.empty()) wrapped("It plays the level over and over, keeps what survives and writes the macro for you. Nothing is saved to your progress.", kText0);
             else wrapped(autoStats.result, kText0, kYellow);
             m_y = middle - 48;
-            button("Start Auto Bot", kText0, 128, [this] {
+            button("Start Pathfinder", kText0, 128, [this] {
                 auto start = [this] { setMode(Mode::Auto); m_dirty = true; if (g.mode == Mode::Auto) go(); };
                 if (g.macro.inputs.empty()) return start();
-                createQuickPopup("Start Auto Bot", "This replaces the <cy>current macro</c>. Save it first if you want to keep it.", "Cancel", "Start", [this, start](auto, bool yes) { if (yes && s_menu == this) start(); });
+                createQuickPopup("Start Pathfinder", "This replaces the <cy>current macro</c>. Save it first if you want to keep it.", "Cancel", "Start", [this, start](auto, bool yes) { if (yes && s_menu == this) start(); });
             }, inLevel, true);
             button("Shorten macro", 226, 102, [this] { shortenMacro(); m_dirty = true; if (g.mode == Mode::Auto) go(); }, inLevel && !g.macro.inputs.empty());
         }
@@ -761,7 +762,7 @@ class Menu : public Popup {
         row(28);
         toggle("Auto TPS", kLeft, g.autoTps, free);
         row(22);
-        wrapped("Picks the rate when you record or start the Auto Bot. It reads the level's description first, then its tightest gaps.");
+        wrapped("Picks the rate when you record or start the Pathfinder. It reads the level's description first, then its tightest gaps.");
 
         card(96, "Game version");
         toggle("2.1 physics", kLeft, g.legacy, [](bool on) { g.legacy = on; restartLevel(); }, free);
@@ -781,7 +782,7 @@ class Menu : public Popup {
         toggle("Hitboxes", kRight, g.hitboxes);
         row();
         toggle("Status label", kLeft, g.labels);
-        text("Keys: see the gear", kRight, kText);
+        setting("Path in the editor", kRight, "editor-path");
 
         card(82, "Autoclicker");
         m_y += 21;
@@ -885,6 +886,64 @@ public:
 
 // == setup
 
+// where the loaded macro flies, over the level in the editor
+static void updateEditorPath() {
+    auto editor = LevelEditorLayer::get();
+    if (!editor || !editor->m_objectLayer) return;
+    auto const& macro = g.macro;
+    bool const on = Mod::get()->getSettingValue<bool>("editor-path");
+    auto const now = std::tuple(on, macro.path.data(), macro.path.size(), macro.inputs.size(), g.pathColor.r, g.pathColor.g, g.pathColor.b);
+    static std::remove_const_t<decltype(now)> drawn;
+    auto draw = static_cast<CCDrawNode*>(editor->getUserObject("macro-path"_spr));
+    if (draw && now == drawn) return;
+    drawn = now;
+    if (!draw) {
+        draw = CCDrawNode::create();
+        draw->setID("macro-path"_spr);
+        draw->m_bUseArea = false;
+        draw->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
+        editor->m_objectLayer->addChild(draw, 10000);
+        editor->setUserObject("macro-path"_spr, draw);
+    }
+    draw->clear();
+    if (!on || macro.inputs.empty()) return;
+    if (macro.path.empty()) {
+        Notification::create("Play this macro once and its path shows up here", NotificationIcon::Info)->show();
+        return;
+    }
+    for (int k : {2, 0}) { // player 1 on top
+        auto const color = ccc4FFromccc3B(k ? g.failedColor : g.pathColor);
+        auto const at = [&](size_t i) { return CCPoint{macro.path[i][k], macro.path[i][k + 1]}; };
+        auto const there = [&](size_t i) { return macro.path[i][k] > Macro::kNobody / 2; };
+        bool const second = k && std::any_of(macro.inputs.begin(), macro.inputs.end(), [](auto& i) { return i.p2; }); // or the first one moves both
+        std::vector<CCPoint> clicks;
+        size_t next = 0;
+        bool held = false;
+        CCPoint from;
+        for (size_t i = 0, started = 0; i < macro.path.size(); i++) {
+            bool const was = held;
+            for (; next < macro.inputs.size() && macro.inputs[next].frame <= static_cast<int>(i) * macro.pathStep(); next++) {
+                auto& in = macro.inputs[next];
+                if (in.button != 1 || in.p2 != second) continue;
+                if (held = in.down; held && there(i)) clicks.push_back(at(i));
+            }
+            if (!there(i)) { started = i + 1; continue; }
+            if (i == started) { from = at(i); continue; }
+            auto const a = at(i - 1), b = at(i);
+            if (ccpDistance(a, b) > 90) { from = b; continue; } // a teleport
+            // straight parts are one line
+            if (i + 1 < macro.path.size() && was == held && there(i + 1) && ccpDistance(from, b) < 300) {
+                auto const one = b - from, two = at(i + 1) - b;
+                if (std::abs(one.x * two.y - one.y * two.x) < .02f * one.getLength() * two.getLength() && one.x * two.x + one.y * two.y > 0) continue;
+            }
+            draw->drawSegment(from, b, 1.9f, {0, 0, 0, .55f});
+            draw->drawSegment(from, b, was ? 1.5f : 1.f, was ? color : ccColor4F{color.r * .75f, color.g * .75f, color.b * .75f, .85f});
+            from = b;
+        }
+        for (auto& click : clicks) draw->drawDot(click, 3.2f, {0, 0, 0, .7f}), draw->drawDot(click, 2.2f, {1, 1, 1, 1});
+    }
+}
+
 // every frame, everywhere
 class Ticker : public CCObject {
 public:
@@ -893,22 +952,46 @@ public:
         applyAudio();
         applyVsync();
         updateLabels();
+        updateEditorPath();
     }
 };
 
 void setupUI() {
     loadSettings();
     auto bind = [](char const* key, auto action) {
-        listenForKeybindSettingPresses(key, [action](Keybind const&, bool down, bool repeat, double) {
+        KeybindSettingPressedEventV3(Mod::get(), key).listen([action](Keybind const&, bool down, bool repeat, double) {
             if (down) action(repeat);
             return ListenerResult::Propagate;
-        });
+        }, -900).leak(); // before the editor, which keeps some keys for itself
     };
     bind("key-menu", [](bool repeat) { if (!repeat) Menu::toggleOpen(); });
     bind("key-stepper", [](bool repeat) { if (!repeat) g.stepper = !g.stepper; });
     bind("key-step", [](bool) { if (g.stepper) g.stepRequests++; });
     Loader::get()->queueInMainThread([] { CCScheduler::get()->scheduleUpdateForTarget(new Ticker(), 0, false); });
 }
+
+// in the editor the menu is behind its pause button too
+struct $modify(EditorPauseLayer) {
+    static void onModify(auto& self) { (void)self.setHookPriorityAfterPost("EditorPauseLayer::init", "geode.node-ids"); }
+
+    bool init(LevelEditorLayer* editor) {
+        if (!EditorPauseLayer::init(editor)) return false;
+        if (!Mod::get()->getSettingValue<bool>("pause-button")) return true;
+        auto logo = createModLogo(Mod::get());
+        logo->setScale(32 / logo->getContentHeight());
+        auto item = CCMenuItemExt::createSpriteExtra(logo, [](auto) { Menu::toggleOpen(); });
+        item->setID("menu-button"_spr);
+        if (auto menu = getChildByID("settings-menu")) {
+            menu->addChild(item);
+            menu->updateLayout();
+            return true;
+        }
+        auto menu = CCMenu::createWithItem(item);
+        menu->setPosition({CCDirector::get()->getWinSize().width - 70, CCDirector::get()->getWinSize().height - 28});
+        addChild(menu, 10);
+        return true;
+    }
+};
 
 struct $modify(PauseLayer) {
     static void onModify(auto& self) { (void)self.setHookPriorityAfterPost("PauseLayer::customSetup", "geode.node-ids"); }

@@ -47,7 +47,12 @@ public:
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
-        for (int g = 0; g < static_cast<int>(w->gates.size()); g++) if (w->gates[g].must) ahead[g] = w->ahead(g);
+        for (int g = 0; g < static_cast<int>(w->gates.size()); g++) {
+            ahead[g] = w->ahead(g);
+            for (int t = w->ticks(); t-- > 0 && !gateAt[g];) for (uint32_t i = w->frames[t].at + w->frames[t].others + w->frames[t].solids, e = i + w->frames[t].hazards; i < e; i++)
+                if (auto& at = w->objects[w->nearby[i]]; at.gate == g + 1 && std::abs(at.x - w->frames[t].x) < 30) gateAt[g] = t;
+            if (!gateAt[g]) gateAt[g] = 1 << 30; // comes after the end of the recording
+        }
         master = std::thread([this] { run(); });
     }
     ~Solver() { stop(); }
@@ -86,6 +91,19 @@ private:
     std::atomic<int> returns{0}, widthNow{0};
     std::array<std::atomic<int>, 4> closedAt{}; // the last step in which someone met this gate too early
     std::array<std::vector<uint8_t>, 4> ahead;  // see World::ahead
+    std::array<int, 4> gateAt{};                // the last tick next to it
+    std::array<std::array<int, 2>, 4> most{};   // orbs of it that the best of each player has, when they are solved alone
+    // which gates can this one still open, a bit each. finding out at a closed one that it takes 60 orbs means starting over,
+    // so some of those who got them all stay around, just in case
+    uint32_t opens(State const& s, int only) const {
+        uint32_t out = 0;
+        for (size_t g = 0; g < w->gates.size(); g++) if (int const t = only == 1 ? s.frame2 : s.frame; t <= gateAt[g]) {
+            auto& gate = w->gates[g];
+            int const clicks = only < 0 ? s.clicks[0][g] + s.clicks[1][g] : s.clicks[only][g] + most[g][1 - only];
+            if (clicks + ahead[g][std::min<size_t>(t, ahead[g].size() - 1)] * gate.each() >= gate.need) out |= 1u << g;
+        }
+        return out;
+    }
     int stepNow = 0;
     bool calm = false; // few clicks first
     std::vector<uint8_t> found;
@@ -101,7 +119,7 @@ private:
     std::condition_variable go, ready;
     int round = 0, left = 0, length = kTicks;
     float fine = 1;
-    size_t cap = 0;
+    std::array<size_t, 2> cap{}; // per player, when they are solved alone
     uint64_t salt = 0;
 
     bool blocked(State const& was, State const& s, int only) const {
@@ -155,7 +173,7 @@ private:
                     if (b.s.dead || blocked(a.s, b.s, only) || (t == length - 1 && lost(b.s, only))) { l.next.pop_back(); continue; }
                     b.bits |= static_cast<uint64_t>(hold) << 4 * t;
                     b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += (hold & 12) ? 2 : 0;
-                    b.key = keyOf(*w, b.s, fine, only);
+                    b.key = mix(keyOf(*w, b.s, fine, only), opens(b.s, only));
                     size_t at = b.key & (slots - 1);
                     while (l.table[at] && l.next[l.table[at] - 1].key != b.key) at = (at + 1) & (slots - 1);
                     if (l.table[at]) {
@@ -168,7 +186,7 @@ private:
                     if (b.s.done && l.done < 0) l.done = t;
                 }
             }
-            if (l.next.size() > cap) thin(l.next, cap, only);
+            if (size_t const most = cap[std::max(0, only)]; l.next.size() > most) thin(l.next, most, only);
             std::swap(now, l.next);
             if (now.empty() || l.done >= 0) break;
         }
@@ -184,8 +202,10 @@ private:
         }
         return static_cast<uint32_t>(h & (closed.size() - 1));
     }
-    // Does someone make it to the end with the buttons of the old plan? Takes a few ms, searching all of it again takes ages
-    int resumed(size_t stepsDone) {
+    // Does someone make it to the end with the buttons of the old plan? Takes a few ms, searching all of it again takes ages.
+    // `lasts` = or how long the best one lives with them
+    int resumed(size_t stepsDone, std::pair<int, size_t>& lasts) {
+        lasts = {-1, 0};
         size_t const at = stepsDone * length;
         if (at >= o.rest.size()) return -1;
         std::vector<std::pair<float, int>> nearest;
@@ -212,6 +232,7 @@ private:
             simulated += t - at;
             // that plan may end in the middle of the level, if the recording did back then
             if (!s.dead && (s.done || s.frame >= std::min(o.until, w->ticks() - 1))) return nearest[i].second;
+            if (t - at > lasts.second) lasts = {nearest[i].second, t - at};
         }
         return -1;
     }
@@ -271,7 +292,7 @@ private:
         std::sort(order.begin(), order.end(), [&](auto& a, auto& b) { return a.twin != b.twin ? a.twin < b.twin : a.dice < b.dice; });
         for (auto& x : order) {
             auto& s = all[x.at].s;
-            uint64_t kind = 1, way = only < 0 ? 2 : mix(2, s.events); // those that go together with some of the other player's
+            uint64_t kind = 1, way = mix(only < 0 ? 2 : mix(2, s.events), opens(s, only)); // those that go together with some of the other player's
             for (int i = 0; i < 2; i++) if (counts(s, i)) {
                 auto& p = s.p[i];
                 uint64_t const what = p.mode | p.down << 3 | p.mini << 4 | static_cast<uint64_t>(p.speed * 10) << 8;
@@ -426,21 +447,28 @@ private:
         std::vector<Gate> gates;
         std::vector<int> walls; // how often it ended about there
         size_t behind = 4;
-        int fails = 0, idle = 0, sweeps = 0, wall = 0, bestStep = 0, bestAt = 0;
+        int fails = 0, idle = 0, sweeps = 0, wall = 0, bestStep = 0, bestAt = 0, stuck = 2; // stuck: which player is, 2 = both or no idea
         length = kTicks;
         int const second = std::max(1, static_cast<int>(240 * o.unit) / length);
         front[0].assign(1, {first});
         front[0][0].s.dead = front[0][0].s.done = false;
         steps.push_back({false, {{{0}, {0}, {0}, {0}, {0}, front[0]}, {}}});
         while (!stopping) {
-            if (!o.rest.empty() && !steps.back().split && (steps.size() < 8 || steps.size() % 12 == 0)) if (int const k = resumed(steps.size() - 1); k >= 0) {
-                found = trace(steps, k, mate(steps.back(), k), 0, 0);
-                found.insert(found.end(), o.rest.begin() + found.size(), o.rest.end());
-                return Solved;
+            if (!o.rest.empty() && !steps.back().split && (steps.size() < 8 || steps.size() % 12 == 0)) {
+                std::pair<int, size_t> lasts;
+                if (int const k = resumed(steps.size() - 1, lasts); k >= 0) {
+                    found = trace(steps, k, mate(steps.back(), k), 0, 0);
+                    found.insert(found.end(), o.rest.begin() + found.size(), o.rest.end());
+                    return Solved;
+                }
+                // most of it still works: takes that and looks for a way from there on, a bit before it ends
+                if (int const n = static_cast<int>(lasts.second) / length - second; n > 2 * second && static_cast<int>(steps.size()) + n > bestStep) ride(steps, lasts.first, n);
             }
             // switches between looking wider and turning off earlier
             bool const wide = fails % 2;
-            int const width = std::min<long long>(o.most, static_cast<long long>(o.width) << std::min(12, wide ? (fails + 1) / 2 + 1 : fails / 4));
+            // behind the wall all of them come from the few that made it, looking wide there only takes time
+            int const width = steps.size() > static_cast<size_t>(wall) + 2 ? o.width : std::min<long long>(o.most, static_cast<long long>(o.width) << std::min(12, wide ? (fails + 1) / 2 + 1 : fails / 4));
+            auto widthOf = [&](int i) { return !split || stuck == 2 || stuck == i ? width : std::min(width, o.width); };
             widthNow = width;
             fine = static_cast<float>(1 << std::min(3, wide ? fails / 4 : fails / 8));
             salt = mix(o.seed + 97 * sweeps, steps.size() * 64 + fails);
@@ -471,12 +499,12 @@ private:
             else for (uint32_t k = 0; k < front[0].size(); k++) front[0][k].from = front[0][k].from2 = k;
             together = false;
             stepNow = static_cast<int>(steps.size());
-            step(width);
+            step({widthOf(0), widthOf(1)});
             if (together) {
                 split = false;
                 together = false;
                 front[0] = pairs(front[0], front[1], width);
-                step(width);
+                step({width, width});
             }
             std::vector<Live> after[2];
             Live const* done = nullptr;
@@ -497,13 +525,15 @@ private:
                     else if (x.clicks < after[i][it->second].clicks) after[i][it->second] = x;
                 }
             }
+            for (size_t g = 0; g < w->gates.size(); g++) for (int i : {0, 1}) {
+                most[g][i] = 0;
+                if (split) for (auto& x : after[i]) most[g][i] = std::max<int>(most[g][i], x.s.clicks[i][g]);
+            }
             int missed = -1; // the gate that nobody can open any more
-            for (size_t g = 0; g < ahead.size(); g++) if (!ahead[g].empty() && !after[0].empty() && !after[split].empty()) { // those that missed too many orbs to open it
-                std::array<int, 2> most{};
-                for (int i = 0; i < 1 + split; i++) for (auto& x : after[i]) most[i] = std::max<int>(most[i], x.s.clicks[i][g]);
+            for (size_t g = 0; g < w->gates.size(); g++) if (w->gates[g].must && !after[0].empty() && !after[split].empty()) { // those that missed too many orbs to open it
                 auto& gate = w->gates[g];
                 for (int i = 0; i < 1 + split; i++) std::erase_if(after[i], [&](Live const& x) {
-                    int const t = i ? x.s.frame2 : x.s.frame, clicks = split ? x.s.clicks[i][g] + most[1 - i] : x.s.clicks[0][g] + x.s.clicks[1][g];
+                    int const t = i ? x.s.frame2 : x.s.frame, clicks = split ? x.s.clicks[i][g] + most[g][1 - i] : x.s.clicks[0][g] + x.s.clicks[1][g];
                     return clicks + ahead[g][std::min<size_t>(t, ahead[g].size() - 1)] * gate.each() < gate.need;
                 });
                 if (after[0].empty() || after[split].empty()) missed = static_cast<int>(g);
@@ -523,7 +553,7 @@ private:
                 returns++;
                 int at = static_cast<int>(steps.size());
                 if (at > wall + second / 4) wall = at, fails = 0;
-                fails++, calm = false;
+                fails++, calm = false, stuck = who;
                 if (++idle > 300) return Failed;
                 if (at > bestAt) idle = 0, bestAt = at, behind = 4, found = trace(steps, 0, mate(steps.back(), 0), 0, 0);
                 if (static_cast<int>(walls.size()) <= at / 8) walls.resize(at / 8 + 1);
@@ -575,7 +605,7 @@ private:
             }
             Step made{split, {}};
             int const at = static_cast<int>(steps.size());
-            for (int i = 0; i < 1 + split; i++) if (static_cast<int>(after[i].size()) > width) thin(after[i], width, split ? i : -1);
+            for (int i = 0; i < 1 + split; i++) if (static_cast<int>(after[i].size()) > widthOf(i)) thin(after[i], widthOf(i), split ? i : -1);
             if (split) match();
             for (int i = 0; i < 1 + split; i++) {
                 front[i] = std::move(after[i]);
@@ -603,15 +633,34 @@ private:
         return Failed;
     }
 
+    // `n` steps with the buttons of the old plan
+    void ride(std::vector<Step>& steps, uint32_t k, int n) {
+        Live x = front[0][k];
+        for (x.from = x.from2 = k; n-- > 0; x.from = x.from2 = 0) {
+            size_t const at = (steps.size() - 1) * length;
+            x.bits = 0;
+            for (int t = 0; t < length; t++) {
+                uint8_t const hold = o.rest[at + t];
+                x.bits |= static_cast<uint64_t>(hold) << 4 * t;
+                Sim(*w, x.s).tick(hold);
+            }
+            Step made;
+            made.part[0] = {{x.from}, {x.from2}, {x.s.events}, {cell(x.s, -1)}, {x.bits}, {}};
+            if (steps.size() % 4 == 0) made.part[0].full = {x};
+            steps.push_back(std::move(made));
+        }
+        front[0] = {x};
+    }
+
     // one step for everyone in `front`, on all threads
-    void step(int width) {
+    void step(std::array<int, 2> width) {
         for (int i = 0; i < o.threads; i++) for (int k : {0, 1}) {
             auto& now = locals[i].now[k];
             now.clear();
             if (k > split) continue;
             for (size_t j = i; j < front[k].size(); j += o.threads) now.push_back(front[k][j]), now.back().bits = 0;
         }
-        cap = std::max(16, width * 2 / o.threads);
+        for (int i : {0, 1}) cap[i] = std::max(16, width[i] * 2 / o.threads);
         {
             std::lock_guard lock(m);
             left = o.threads - 1;

@@ -5,6 +5,8 @@
 //   --geode:genie.bot.file=<path> uses the level string in that file instead of a main level
 //   --geode:genie.bot.seed=<search.txt> [.seedx=<x>] starts with the furthest attempt of an earlier run, up to x
 //   --geode:genie.bot.shorten shortens the macro of an earlier run instead of searching
+//   --geode:genie.bot.soak=1 --geode:genie.bot.look=<s> solves it once and shows the way in the editor for that long
+//   --geode:genie.bot.soak=<rounds> starts, stops, plays, leaves for the menu and for the editor, over and over
 //   --geode:genie.bot.render renders the macro of an earlier run (.height=<n>, .encoder=<index>)
 //   --geode:genie.bot.tape=<file> records the level for tests/sim_check.cpp, with random input (.dice=<n>) or the route in
 //                             .seed=<file> ("m <tick> <down> <p2>" lines). Every auto bot run writes its route to route.txt
@@ -286,6 +288,82 @@ static void queueStep(PlayLayer* pl) {
     if (elapsed() > s_limit) finish(fmt::format("TIMEOUT queue, phase {} tick {}", phase, g.frame));
 }
 
+static Ref<GJGameLevel> s_soaked;
+// What people do between two runs. Every kind of leaving must work in the middle of a search, and nothing may be left over.
+static void soakStep(PlayLayer* pl) {
+    using clock = std::chrono::steady_clock;
+    static int round = 0, phase = 0, done = 0, failed = 0;
+    static auto since = clock::now();
+    double const waited = std::chrono::duration<double>(clock::now() - since).count();
+    auto next = [&](int to) { phase = to, since = clock::now(); };
+    auto enter = [] { CCDirector::get()->replaceScene(PlayLayer::scene(s_soaked, false, false)); };
+    static int const rounds = intArg("soak", 20), patience = intArg("patience", 40);
+    if (phase == 0) { // in the level
+        if (!pl || !pl->m_started || waited < 1) return;
+        if (!s_soaked) s_soaked = pl->m_level, s_start = clock::now();
+        if (++round > rounds) finish(fmt::format("PASS: {} rounds, {} solved, {} not, {} MB", rounds, done, failed, megabytes()));
+        report(fmt::format("round {}, {} MB, last: {}", round, megabytes(), autoStats.result));
+        g.autoTps = true;
+        setMode(Mode::Auto);
+        return next(1);
+    }
+    if (phase == 1) { // searching
+        bool const over = g.mode != Mode::Auto;
+        double const early = .2 + round % 7 * .7;
+        if (round % 5 == 0 || round % 5 == 1) { // to the end, then watch it for a moment
+            if (!over && waited < patience) return;
+            (over && g.mode == Mode::Play ? done : failed)++;
+            if (intArg("look", 0)) {
+                if (g.mode != Mode::Play) finish("FAIL: not solved");
+                auto const path = g.macro.path;
+                if (path.empty() || !saveMacro("selftest look") || !loadMacro(macroDir() / "selftest look.gdr.json") || g.macro.path.size() != path.size()) finish("FAIL: the path got lost");
+                report(fmt::format("path: {} points", path.size()));
+                pl->pauseGame(false);
+                for (auto c : CCArrayExt<CCNode*>(pl->getParent()->getChildren())) if (auto pause = typeinfo_cast<PauseLayer*>(c)) { pause->goEdit(); return next(6); }
+                finish("FAIL: no pause menu");
+            }
+            if (!over) setMode(Mode::Off);
+            return next(2);
+        }
+        if (waited < early && !over) return;
+        if (round % 5 == 2) { setMode(Mode::Off); return next(2); }
+        if (round % 5 == 3) {
+            pl->pauseGame(false);
+            pl->onQuit();
+            return next(3);
+        }
+        pl->pauseGame(false);
+        for (auto c : CCArrayExt<CCNode*>(pl->getParent()->getChildren())) if (auto pause = typeinfo_cast<PauseLayer*>(c)) { pause->goEdit(); return next(4); }
+        finish("FAIL: no pause menu");
+    }
+    if (phase == 2) return waited > 1.5 ? next(0) : void();
+    if (waited < 2) return;
+    if (phase == 3 && !pl) return enter(), next(0);
+    if (phase == 4 && !pl) {
+        auto editor = LevelEditorLayer::get();
+        if (!editor) finish("FAIL: no editor");
+        report(fmt::format("editor open, mode {}", static_cast<int>(g.mode)));
+        if (g.mode == Mode::Auto) finish("FAIL: still searching in the editor");
+        editor->m_editorUI->onPlaytest(nullptr);
+        return next(5);
+    }
+    if (phase == 5) return enter(), next(0);
+    if (phase == 6 && LevelEditorLayer::get()) if (auto view = LevelEditorLayer::get()->m_objectLayer; view->getScale() == 1) view->setScale(.7f), view->setPosition({-200, 40});
+    static bool paused = false, pressed = false;
+    if (phase == 6 && !paused && waited > intArg("look", 0) * .4) if (auto editor = LevelEditorLayer::get()) paused = true, editor->m_editorUI->onPause(nullptr);
+    if (phase == 6 && !pressed && waited > intArg("look", 0) * .7) if (auto editor = LevelEditorLayer::get()) { // the menu from there
+        pressed = true;
+        CCMenuItem* button = nullptr;
+        for (auto c : CCArrayExt<CCNode*>(editor->getChildren())) if (typeinfo_cast<EditorPauseLayer*>(c)) button = typeinfo_cast<CCMenuItem*>(c->querySelector("menu-button"_spr));
+        if (!button) finish("FAIL: no button in the pause menu of the editor");
+        button->activate();
+    }
+    if (phase == 6 && waited > intArg("look", 0)) {
+        auto editor = LevelEditorLayer::get();
+        finish(editor && editor->getUserObject("macro-path"_spr) ? "PASS: path in the editor" : "FAIL: no path in the editor");
+    }
+}
+
 struct $modify(MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
@@ -309,7 +387,7 @@ struct $modify(MenuLayer) {
             auto level = GameLevelManager::get()->getMainLevel(s_level, false);
             if (auto file = Mod::get()->getLaunchArgument("file")) { // <id>.lvl: a downloaded level string
                 level = GJGameLevel::create();
-                level->m_levelType = GJLevelType::Saved;
+                level->m_levelType = Mod::get()->getLaunchArgument("soak") ? GJLevelType::Editor : GJLevelType::Saved;
                 level->m_levelID = s_level;
                 level->m_levelName = "selftest";
                 level->m_levelString = file::readString(std::filesystem::path(*file)).unwrapOr("");
@@ -325,6 +403,7 @@ struct $modify(CCScheduler) {
     void update(float dt) {
         CCScheduler::update(dt);
         auto pl = PlayLayer::get();
+        if (static bool const soak = Mod::get()->getLaunchArgument("soak").has_value(); soak && s_level) return soakStep(pl);
         if (!s_level || !pl || !pl->m_started) return;
         shots();
         static int drawn = 0;

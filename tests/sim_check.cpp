@@ -262,6 +262,15 @@ int main(int argc, char** argv) {
         }
         return solve(std::move(w), real[t], argc, argv);
     }
+    // the recording only knows if the button was down after a tick. ROUTE=<the inputs, "m tick down second">: also those that go down and up in one
+    std::vector<uint8_t> holds;
+    for (auto& r : real) holds.push_back(r.hold);
+    if (auto const file = std::getenv("ROUTE")) if (auto in = std::fopen(file, "r")) {
+        std::map<std::pair<int, int>, int> clicks;
+        for (int t, down, two; std::fscanf(in, " m %d %d %d", &t, &down, &two) == 3;) clicks[{t, two}]++;
+        std::fclose(in);
+        for (auto [at, count] : clicks) if (count > 1 && at.first + 1 < static_cast<int>(holds.size())) holds[at.first + 1] |= Sim::kAgain << at.second;
+    }
     int const print = argc > 2 ? std::atoi(argv[2]) : 12, n = static_cast<int>(real.size()) - 1;
     std::map<std::string, std::pair<int, int>> kinds;
     int compared = 0, shown = 0, falseDeath = 0, missedDeath = 0, deaths = 0;
@@ -269,7 +278,7 @@ int main(int argc, char** argv) {
         State s = real[t];
         s.dead = false;
         s.frame = s.frame2 = t;
-        Sim(w, s).tick(real[t + 1].hold);
+        Sim(w, s).tick(holds[t + 1]);
         auto &r = real[t + 1];
         bool const jumped = std::abs(r.p[0].x - real[t].p[0].x - (s.p[0].x - real[t].p[0].x)) > 5 || (t + 1 < n && std::abs(w.frames[t + 1].x - r.p[0].x) > .01f);
         std::string wrong;
@@ -327,7 +336,7 @@ int main(int argc, char** argv) {
         State s = real[t];
         s.dead = false, s.frame = s.frame2 = t;
         int i = 0;
-        for (; i < 240 && !s.dead; i++) Sim(w, s).tick(real[t + i + 1].hold);
+        for (; i < 240 && !s.dead; i++) Sim(w, s).tick(holds[t + i + 1]);
         all++;
         good += !s.dead && std::abs(s.p[0].y - real[t + 240].p[0].y) < .5f && std::abs(s.p[0].x - real[t + 240].p[0].x) < .5f;
     }

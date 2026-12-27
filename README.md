@@ -2,7 +2,7 @@
 
 # Genie
 
-A Geometry Dash macro bot whose auto bot finds the route by itself. What it can do is in [about.md](about.md), what changed in [changelog.md](changelog.md).
+A Geometry Dash macro bot whose Pathfinder finds the route by itself. What it can do is in [about.md](about.md), what changed in [changelog.md](changelog.md).
 
 **Needs** Windows, Geometry Dash 2.2081 and [Geode](https://geode-sdk.org) 5.11.2.
 

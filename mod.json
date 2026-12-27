@@ -7,7 +7,7 @@
     "id": "genie.bot",
     "name": "Genie",
     "developer": "8ro",
-    "description": "Macro bot with a smart auto bot, auto TPS and 2.1 physics",
+    "description": "Macro bot with a Pathfinder that beats levels by itself, auto TPS and 2.1 physics",
     "tags": [
         "gameplay",
         "utility",
@@ -23,7 +23,7 @@
             "name": "Open menu",
             "default": "F8",
             "category": "universal",
-            "description": "Opens and closes the Genie menu. Opening it pauses the level, except while the auto bot runs."
+            "description": "Opens and closes the Genie menu. Opening it pauses the level, except while the Pathfinder runs."
         },
         "pause-button": {
             "type": "bool",
@@ -33,12 +33,12 @@
         },
         "title-auto": {
             "type": "title",
-            "name": "Auto Bot"
+            "name": "Pathfinder"
         },
         "auto-label": {
             "type": "bool",
-            "name": "Auto Bot label",
-            "description": "Shows how far the auto bot got at the top of the screen.",
+            "name": "Pathfinder label",
+            "description": "Shows how far the Pathfinder got at the top of the screen.",
             "default": true
         },
         "auto-camera": {
@@ -63,7 +63,7 @@
         "path-color": {
             "type": "rgb",
             "name": "Best path color",
-            "description": "The ribbon that shows how far the auto bot got.",
+            "description": "The ribbon that shows how far the Pathfinder got.",
             "default": "#ff96b9"
         },
         "failed-color": {
@@ -120,7 +120,7 @@
         "auto-fps": {
             "type": "int",
             "name": "Search FPS",
-            "description": "Frames per second while the auto bot runs with the smooth camera. Lower leaves more time for tries.",
+            "description": "Frames per second while the Pathfinder runs with the smooth camera. Lower leaves more time for tries.",
             "default": 60,
             "min": 15,
             "max": 240,
@@ -133,13 +133,13 @@
         "auto-shorten": {
             "type": "bool",
             "name": "Shorten when solved",
-            "description": "Removes useless inputs after the auto bot solved a level. Without it you get the first macro that works.",
+            "description": "Removes useless inputs after the Pathfinder solved a level. Without it you get the first macro that works.",
             "default": true
         },
         "auto-memory": {
             "type": "int",
             "name": "Memory for the search (MB)",
-            "description": "How much memory the auto bot may use for places to go back to. More helps on long and hard levels.",
+            "description": "How much memory the Pathfinder may use for places to go back to. More helps on long and hard levels.",
             "default": 1536,
             "min": 512,
             "max": 8192,
@@ -147,6 +147,12 @@
                 "slider": true,
                 "slider-step": 256
             }
+        },
+        "editor-path": {
+            "type": "bool",
+            "name": "Path in the editor",
+            "description": "Draws where the loaded macro flies in the level editor: thick while the button is held, a white dot for every click. Macros that never ran with Genie have to be played once first.",
+            "default": true
         },
         "title-stepper": {
             "type": "title",

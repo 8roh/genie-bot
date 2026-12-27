@@ -27,7 +27,19 @@ struct Macro {
     std::string level;
     int levelID = 0;
     std::vector<Input> inputs; // sorted by frame
+    // where it flies: x and y of both players 60 times a second, for the editor. empty = nobody has played it yet
+    std::vector<std::array<float, 4>> path;
+    static constexpr float kNobody = -100000; // for player 2 while there is none
 
+    int pathStep() const { return std::max(1, static_cast<int>(std::lround(tps / 60))); }
+    // a replay goes over the same points again, so dying or leaving halfway doesnt lose the rest
+    void trace(int frame, std::array<float, 4> const& at) {
+        size_t const i = frame / pathStep();
+        if (frame % pathStep() || i > path.size()) return;
+        bool same = i < path.size();
+        for (int k = 0; same && k < 4; k++) same = std::abs(path[i][k] - at[k]) < 1;
+        if (!same) path.resize(i), path.push_back(at);
+    }
     void sort() {
         std::stable_sort(inputs.begin(), inputs.end(), [](auto& a, auto& b) { return a.frame < b.frame; });
     }

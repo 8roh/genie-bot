@@ -11,6 +11,7 @@
 #include <Geode/binding/TeleportPortalObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/HardStreak.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Psapi.h>
@@ -134,6 +135,7 @@ struct Planner {
     int split = 0;                          // 1: a second one appears, -1: it goes, -2: it takes the place of the first
     std::vector<float> triggers;            // gameplay triggers waiting here, only the real game can run those
     std::vector<GameObject*> targets;       // orbs, pads and portals by x, to highlight
+    std::vector<GameObject*> doors[2];      // speed portals and all the others, by where they begin
     std::vector<GameObject*> switches;      // triggers that work when they are touched
     bool scanned = false;
     Span borders{};                         // floor and ceiling for the branch being simulated
@@ -181,6 +183,8 @@ struct Pilot {
     int beyond = 0;                     // how long the last button is held at the end, can be a bit later than expected
     float x = 0;                        // of the scout, and the tick when that last grew
     int moved = 0;
+    double flightSeconds = 0;           // of the running one, without the drawing
+    bool heavy = false;                 // recording all of the level takes too long to do it every time
     long long ticks = 0;                // simulated by earlier solvers
     std::chrono::steady_clock::time_point asked, grew; // when the solver started, when it last got further (to `reach`)
     float reach = 0;
@@ -223,7 +227,8 @@ struct AutoBot {
     Recorder tape;                      // the level as the real game plays it, for the simulation
     bool taping = false, taped = false; // taping this attempt, taped the running tick
     bool scouting = false;              // the real player only flies ahead to see what moves
-    size_t nextPortal = 0;              // that it has to go through on the way
+    size_t nextPortal[2]{};             // that it has to go through on the way
+    float scoutX = 0;                   // of the scout, one tick ago
     float scoutY = 0;                   // stays around here (the last portals), because some objects follow the player
     std::vector<sim::State> checkStates; // self test: the real states by tick
     Planner planner;
@@ -270,6 +275,7 @@ struct AutoBot {
     bool finishNow = false;
     int spread = 1;                     // savestate spacing factor of the running verification
     std::vector<Input> verified, base;  // shortest macro that made it from 0%, shortest one so far
+    std::vector<std::array<float, 4>> verifiedPath; // see Macro::path
     size_t firstSize = 0;
     std::vector<State> trace, trail;    // states of `base` and of the running attempt, every traceStep() ticks
     size_t trailStart = 0, trimAt = 0, trimSize = 4, dropped = 0, passDropped = 0, lastDropped = 1;
@@ -719,9 +725,16 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (n > 0) runTicks(n);
     }
 
+    // the scout touches everything on its way, also what sends you back and what turns you around. it has to see the whole level,
+    // so that doesnt count. when that gets nowhere, maybe the level needs it
+    bool straight() const { return a.taping && a.scouting && a.pilot.phase != Pilot::Off && a.pilot.rounds < 3; }
+
     void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
-        if (object && object->m_objectID == 3022 && a.taping) a.tape.jump(object, player == m_player2);
+        bool const trigger = object && object->m_objectID == 3022;
+        if (trigger && a.taping) a.tape.jump(object, player == m_player2);
+        float const x = m_player1->getPositionX();
         GJBaseGameLayer::teleportPlayer(object, player);
+        if (player == m_player1 && !trigger && straight()) player->setPosition({x, player->getPositionY()});
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
@@ -748,20 +761,24 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     // scouting: has to go through every portal no matter what, otherwise speed and triggers are wrong
     void followPortals() {
         for (auto o : a.pilot.visit) if (auto const dx = o->getPositionX() - m_player1->getPositionX(); dx < 5 && dx > -10 && !a.pilot.touched.contains(o)) m_player1->setPosition({m_player1->getPositionX(), o->getPositionY()});
-        auto const& all = a.planner.targets;
         auto p = m_player1;
+        if (p->m_isGoingLeft && straight() && std::none_of(a.planner.triggers.begin(), a.planner.triggers.end(), [&](float x) { return std::abs(x - p->getPositionX()) < 60; })) {
+            p->doReversePlayer(false);
+            p->m_maybeReverseSpeed = p->m_maybeReverseAcceleration = 0; // it would run a bit faster to make up for the turn, and then every trigger fires half a tick early
+        }
         if (!a.scoutY) a.scoutY = p->getPositionY();
         if (std::abs(p->getPositionY() - a.scoutY) > 250) p->setPosition({p->getPositionX(), a.scoutY}), p->m_yVelocity = 0;
-        for (; a.nextPortal < all.size(); a.nextPortal++) {
-            auto o = all[a.nextPortal];
-            if (o->getPositionX() > p->getPositionX() + 5) return;
-            auto e = typeinfo_cast<EnhancedGameObject*>(o);
-            using T = GameObjectType;
-            bool const ring = typeinfo_cast<RingObject*>(o) || o->m_objectType == T::Special || o->m_objectType == T::YellowJumpPad || o->m_objectType == T::PinkJumpPad || o->m_objectType == T::GravityPad || o->m_objectType == T::RedJumpPad || o->m_objectType == T::SpiderPad;
-            if (ring || !e || e->m_activatedByPlayer1 || o->m_isGroupDisabled || o->m_isDisabled || o->getPositionX() < p->getPositionX() - 60) continue;
+        // speed ones have to be touched on the same tick as a real run would, or every trigger behind them is off
+        float const x = p->getPositionX(), reach = p->getObjectRect().getMaxX() + std::clamp(x - std::exchange(a.scoutX, x), 0.f, 8.f);
+        for (int k : {0, 1}) while (a.nextPortal[k] < a.planner.doors[k].size()) {
+            auto o = a.planner.doors[k][a.nextPortal[k]];
+            if (o->getObjectRect().getMinX() > reach) break;
+            a.nextPortal[k]++;
+            if (static_cast<EnhancedGameObject*>(o)->m_activatedByPlayer1 || o->m_isGroupDisabled || o->m_isDisabled || o->getObjectRect().getMaxX() < p->getObjectRect().getMinX()) continue;
             CCPoint const to{p->getPositionX(), o->getPositionY()};
             p->setPosition(to);
             a.scoutY = to.y;
+            return; // one per tick, or only the last one gets touched
         }
     }
 
@@ -769,6 +786,11 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         int const f = g.frame++;
         if (g.mode != Mode::Off) // same tick = same randomness, no matter how we got here
             GameToolbox::fast_srand(g.macro.seed * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(f));
+
+        if (g.mode != Mode::Off && !a.scouting) {
+            auto const one = m_player1->getPosition(), two = m_gameState.m_isDualMode && m_player2 ? m_player2->getPosition() : CCPoint{Macro::kNobody, Macro::kNobody};
+            g.macro.trace(f, {one.x, one.y, two.x, two.y});
+        }
 
         if (g.mode == Mode::Auto) return autoTick(f);
         if (g.mode == Mode::Play || (g.mode == Mode::Record && g.overdub >= 0)) {
@@ -822,6 +844,12 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             if (!e || e->m_isTouchTriggered || e->m_isSpawnTriggered) continue;
             switch (o->m_objectID) { case 1917: case 2900: case 2066: case 3022: case 1932: p.triggers.push_back(o->getPositionX()); } // reverse, rotate, gravity, teleport, control
         }
+        for (auto o : p.targets) {
+            using T = GameObjectType;
+            bool const ring = typeinfo_cast<RingObject*>(o) || o->m_objectType == T::Special || o->m_objectType == T::YellowJumpPad || o->m_objectType == T::PinkJumpPad || o->m_objectType == T::GravityPad || o->m_objectType == T::RedJumpPad || o->m_objectType == T::SpiderPad;
+            if (!ring && typeinfo_cast<EnhancedGameObject*>(o)) p.doors[o->m_objectType != GameObjectType::Modifier].push_back(o);
+        }
+        for (auto& doors : p.doors) std::sort(doors.begin(), doors.end(), [](auto l, auto r) { return l->getObjectRect().getMinX() < r->getObjectRect().getMinX(); });
         std::sort(p.triggers.begin(), p.triggers.end());
         std::sort(p.targets.begin(), p.targets.end(), [](auto l, auto r) { return l->getPositionX() < r->getPositionX(); });
     }
@@ -1494,7 +1522,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             double const before = g.tps;
             while (g.tps < before * 2 && nextTier(g.tps) > g.tps) g.tps = nextTier(g.tps);
             g.macro.tps = g.tps;
-            g.tpsReason = fmt::format("auto bot was stuck, raised to {:.0f}", g.tps);
+            g.tpsReason = fmt::format("the Pathfinder was stuck, raised to {:.0f}", g.tps);
             auto redo = std::move(a.furthestInputs);
             for (auto& i : redo) i.frame = static_cast<int>(i.frame * (g.tps / before));
             int const until = redo.empty() ? 0 : redo.back().frame - static_cast<int>(8 * g.tps); // not into the same dead end
@@ -1577,9 +1605,10 @@ struct $modify(GenieGame, GJBaseGameLayer) {
 
     void autoDone() {
         g.macro.inputs = a.verified;
+        g.macro.path = a.verifiedPath;
         autoStats.result = fmt::format("Done: {} inputs at {:.0f} TPS, verified from 0%{}", g.macro.inputs.size(), g.tps,
             a.firstSize > a.verified.size() ? fmt::format(" (first route had {})", a.firstSize) : "");
-        log::info("auto bot: {} ({} tries)", autoStats.result, autoStats.tries);
+        log::info("pathfinder: {} ({} tries)", autoStats.result, autoStats.tries);
         Notification::create(autoStats.result, NotificationIcon::Success)->show();
         setMode(Mode::Play);
     }
@@ -1589,6 +1618,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (a.verifying) {
             a.gold = a.path;
             a.verified = a.base = g.macro.inputs;
+            a.verifiedPath = g.macro.path;
             if (!a.firstSize) a.firstSize = a.verified.size();
             if (a.finishNow || (!g.autoShorten && !a.shortenOnly)) return autoDone();
             a.trace = a.trail;
@@ -1656,15 +1686,15 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         a.path.clear();
         a.best.clear();
         a.died = a.completed = a.restore = a.converged = a.scouting = a.planning = false;
-        a.nextPortal = 0;
-        a.scoutY = 0;
+        a.nextPortal[0] = a.nextPortal[1] = 0;
+        a.scoutY = a.scoutX = 0;
         a.tape.begin(this, g.frame);
         a.taping = true;
         if (p.world) a.tape.like(*p.world);
         p.real.clear();
         p.touched.clear();
         p.lost = -1;
-        p.x = 0, p.moved = 0;
+        p.x = 0, p.moved = 0, p.flightSeconds = 0;
         p.phase = Pilot::Fly;
         autoStats.tries++;
     }
@@ -1773,8 +1803,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         auto& p = a.pilot;
         if (p.phase == Pilot::Start) pilotFly(pl);
         if (p.phase == Pilot::Fly) {
-            auto flying = [&] { // if it takes many flights just record the next 20 s
-                return !a.completed && m_player1->getPositionX() > -300 && g.frame < p.moved + 10 * g.tps && !(autoStats.tries > 8 && p.lost >= 0 && g.frame > p.lost + 20 * g.tps);
+            auto const began = std::chrono::steady_clock::now();
+            auto flying = [&] { // if it takes many flights, or each one takes long, just record the next 20 s
+                return !a.completed && m_player1->getPositionX() > -300 && g.frame < p.moved + 10 * g.tps && !((autoStats.tries > 8 || p.heavy) && p.lost >= 0 && g.frame > p.lost + 20 * g.tps);
             };
             do {
                 runTicks(24);
@@ -1786,7 +1817,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 }
                 if (float const x = m_player1->getPositionX(); x > p.x) p.x = x, p.moved = g.frame;
             } while (flying() && std::chrono::steady_clock::now() < end);
+            p.flightSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
             if (flying()) return;
+            p.heavy |= p.flightSeconds > 3;
             a.taping = a.scouting = false;
             if (a.completed && p.lost < 0) { // it is a real run
                 log::info("pilot: finished, {} inputs", g.macro.inputs.size());
@@ -1846,7 +1879,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         int const lasted = p.from + p.solver->lasted();
         if (lasted > p.lasted) p.lasted = lasted, p.reach = p.solver->reached(), p.grew = std::chrono::steady_clock::now();
         bool const nearer = lasted > p.flown + g.tps / 3; // worth a look at how it really is there
-        bool const stalled = std::chrono::steady_clock::now() - p.grew > std::chrono::seconds(4) && (nearer || pilotNext(p.reach)); // more likely the wrong triggers than too few tries
+        // a plan that is far ahead of what was really flown is probably wrong somewhere, so rather look at that first
+        double const patience = p.heavy && lasted > std::max(p.lost, p.flown) + 5 * g.tps ? 1.5 : 4;
+        bool const stalled = std::chrono::steady_clock::now() - p.grew > std::chrono::duration<double>(patience) && (nearer || pilotNext(p.reach)); // more likely the wrong triggers than too few tries
         // theres not much to try right before a wall, further back theres more
         bool const spent = std::chrono::duration<double>(std::chrono::steady_clock::now() - p.grew).count() > (p.closed ? 90. : std::min(60., 5. + 4 * (lasted - p.from) / g.tps)); // a closed lane needs a while to find the other one
         // (and if there is none it gives up by itself)
@@ -1899,7 +1934,21 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
         else if (result != sim::Solver::Solved) {
             if (!pilotSwitch(p.solver->reached())) {
-                if (++p.cycles > 4) return pilotEnd("no way");
+                ++p.cycles;
+                // from the very start and still the same wall, twice: the jump probably doesnt exist at this rate
+                if (p.cycles > 1 && g.autoTps && g.tps < 960) {
+                    g.tps = g.tps < 480 ? 480 : 960;
+                    g.macro.tps = g.tps;
+                    g.tpsReason = fmt::format("{:.0f}: there is no way through at {:.0f} %", g.tps, p.solver->reached() / m_levelLength * 100);
+                    log::info("pilot: {} TPS now, stuck at x {:.0f}", g.tps, p.solver->reached());
+                    long long const ticks = p.ticks;
+                    p = {};
+                    p.ticks = ticks;
+                    a.tape = {};
+                    autoStats.best = 0;
+                    return;
+                }
+                if (p.cycles > 4) return pilotEnd("no way");
                 p.back = static_cast<int>(2 * g.tps); // start close to it again, every search goes differently
                 return pilotThink();
             }
@@ -1907,7 +1956,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.beyond = result == sim::Solver::Solved ? static_cast<int>(g.tps / 2) : 0;
         p.route.resize(p.from);
         p.route.insert(p.route.end(), way.begin(), way.end());
-        if (result == sim::Solver::Solved) p.plan = p.route;
+        p.plan = p.route; // also half of a way, the next search goes on from its end
         // where that ends up
         p.want.resize(p.from);
         a.gold.clear();
@@ -1950,6 +1999,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
         static double ms = 0;
         static int const last = std::atoi(Mod::get()->getLaunchArgument("ticks").value_or("86400").c_str());
+        if (Mod::get()->getLaunchArgument("then-scout")) a.scouting = a.redo.empty() || g.frame > a.redo.back().frame; // like the pilot does
         while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200) && !a.completed && g.frame < last) runTicks(24);
         ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (!a.completed && g.frame < last) return;
@@ -1975,6 +2025,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         m_resumeTimer = 0;
 #ifdef GENIE_SELFTEST
         if (static auto const file = Mod::get()->getLaunchArgument("tape"); file) return tapeRun(pl, *file);
+        if (static bool const old = Mod::get()->getLaunchFlag("old"); old) a.pilot.phase = Pilot::Off;
 #endif
         if (a.shortenOnly || g.legacy || g.tps > 1000) a.pilot.phase = Pilot::Off; // only knows 2.2 physics, and recordings have every tick
         if (a.pilot.phase != Pilot::Off) {
@@ -2252,6 +2303,18 @@ struct $modify(PlayerObject) {
 
 // == hooks: PlayLayer
 
+static std::pair<int, std::string> s_lastLevel;
+// the search is over, one way or another. a macro that already works stays
+static void endAuto() {
+    if (!a.verified.empty()) {
+        g.macro.inputs = a.verified; // stopped while shortening it
+        g.macro.path = a.verifiedPath;
+        autoStats.result = fmt::format("Stopped: kept the verified macro with {} inputs", a.verified.size());
+    }
+    a = AutoBot{};
+    autoStats.verifying = autoStats.trimming = false;
+    autoStats.ahead = -1;
+}
 struct $modify(GeniePlay, PlayLayer) {
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
@@ -2274,14 +2337,32 @@ struct $modify(GeniePlay, PlayLayer) {
         if (g.mode == Mode::Record && g.overdub < 0) setMode(Mode::Record); // new level: new macro and rate
     }
 
-    void onQuit() {
+    // the editor button doesnt call onQuit, and other mods can replace the scene too. whatever is left of the last level is gone for good
+    static void leave() {
         setStepPatch(false);
-        if (g.mode == Mode::Auto) g.mode = Mode::Off;
+        if (g.mode == Mode::Auto) {
+            g.mode = Mode::Off;
+            if (g.autoTps) g.tps = 240;
+            endAuto();
+        }
         a = AutoBot{};
         s_ghost = s_ghost2 = s_icon = nullptr;
         s_draw = s_glow = nullptr;
         s_hidden.clear();
+    }
+    void onQuit() {
+        leave();
         PlayLayer::onQuit();
+    }
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        leave();
+        std::pair<int, std::string> now{level->m_levelID.value(), level->m_levelName};
+        if (g.mode == Mode::Play && !s_lastLevel.second.empty() && now != s_lastLevel) { // a macro of the last level would only block the buttons here
+            g.mode = Mode::Off;
+            if (g.autoTps) g.tps = 240;
+        }
+        s_lastLevel = std::move(now);
+        return PlayLayer::init(level, useReplay, dontCreateObjects);
     }
 
     CheckpointObject* createCheckpoint() {
@@ -2402,6 +2483,13 @@ struct $modify(GeniePlay, PlayLayer) {
     }
 };
 
+struct $modify(PauseLayer) {
+    void goEdit() {
+        GeniePlay::leave();
+        PauseLayer::goEdit();
+    }
+};
+
 // == commands
 
 namespace genie {
@@ -2426,7 +2514,7 @@ void setMode(Mode mode) {
     auto pl = PlayLayer::get();
     if (mode == Mode::Auto) {
         if (!pl) { autoStats.result = "Open a level first"; return; }
-        if (pl->m_levelSettings->m_platformerMode) { autoStats.result = "Platformer levels are not supported by the auto bot"; return; }
+        if (pl->m_levelSettings->m_platformerMode) { autoStats.result = "Platformer levels are not supported by the Pathfinder"; return; }
         pl->removeAllCheckpoints();
     }
     if (g.autoTps) {
@@ -2437,13 +2525,9 @@ void setMode(Mode mode) {
         // our states never had markers, removeAllCheckpoints would mess up the grid here
         pl->m_checkpointArray->removeAllObjects();
         pl->m_isPracticeMode = false;
-        if (!a.verified.empty()) {
-            g.macro.inputs = a.verified; // stopped while shortening it
-            if (mode == Mode::Off) autoStats.result = fmt::format("Stopped: kept the verified macro with {} inputs", a.verified.size());
-        }
-        a = AutoBot{};
-        autoStats.verifying = autoStats.trimming = false;
-        autoStats.ahead = -1;
+        auto const done = autoStats.result;
+        endAuto();
+        if (mode != Mode::Off) autoStats.result = done;
         for (auto& n : std::exchange(s_hidden, {})) n->setVisible(true);
         for (auto p : {pl->m_player1, pl->m_player2}) if (p) {
             p->setVisible(p == pl->m_player1);
@@ -2511,20 +2595,8 @@ std::string dumpSearch(std::filesystem::path const& path) {
 }
 #endif
 
-void pickTps(bool forSearch) {
-    auto pl = PlayLayer::get();
-    if (!pl) return;
-    auto text = std::string(pl->m_level->m_levelName) + "\n" + pl->m_level->getUnpackedLevelDescription();
-    if (double named = tpsFromText(text); named > 0) {
-        g.tps = named;
-        g.tpsReason = fmt::format("{:.0f}: named in the level's description", named);
-        return;
-    }
-    if (forSearch) { // if a human beat it then at 240, and more tps only makes every try slower
-        g.tps = kTiers.front();
-        g.tpsReason = "240: the game's own rate, raised if the auto bot stays stuck";
-        return;
-    }
+// shortcut: this just guesses from the gap size, set the tps by hand if its too low
+static double tpsFromGaps(PlayLayer* pl) {
     std::unordered_map<int, std::vector<Span>> columns;
     float speed = 311.58f;
     for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
@@ -2541,8 +2613,27 @@ void pickTps(bool forSearch) {
     std::vector<float> rooms;
     for (auto& [c, spans] : columns)
         if (float room = tightestClearance(std::move(spans)); room >= 0) rooms.push_back(room);
-    // shortcut: this just guesses from the gap size, set the tps by hand if its too low
-    g.tps = tpsForClearances(std::move(rooms), speed);
+    return tpsForClearances(std::move(rooms), speed);
+}
+
+void pickTps(bool forSearch) {
+    auto pl = PlayLayer::get();
+    if (!pl) return;
+    auto text = std::string(pl->m_level->m_levelName) + "\n" + pl->m_level->getUnpackedLevelDescription();
+#ifdef GENIE_SELFTEST
+    log::info("gaps: {} tps", tpsFromGaps(pl));
+#endif
+    if (double named = tpsFromText(text); named > 0) {
+        g.tps = named;
+        g.tpsReason = fmt::format("{:.0f}: named in the level's description", named);
+        return;
+    }
+    if (forSearch) { // if a human beat it then at 240, and more tps only makes every try slower
+        g.tps = kTiers.front();
+        g.tpsReason = "240: the game's own rate, raised if the Pathfinder stays stuck";
+        return;
+    }
+    g.tps = tpsFromGaps(pl);
     g.tpsReason = fmt::format("{:.0f}: from the tightest gaps in the level", g.tps);
 }
 
