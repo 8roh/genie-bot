@@ -301,6 +301,12 @@ static void soakStep(PlayLayer* pl) {
     if (phase == 0) { // in the level
         if (!pl || !pl->m_started || waited < 1) return;
         if (!s_soaked) s_soaked = pl->m_level, s_start = clock::now();
+        for (double broken : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 1e30}) { // crashed the game
+            auto o = static_cast<GameObject*>(pl->m_objects->lastObject());
+            pl->removeObjectFromSection(o);
+            o->m_positionX = broken;
+            pl->addToSection(o);
+        }
         if (++round > rounds) finish(fmt::format("PASS: {} rounds, {} solved, {} not, {} MB", rounds, done, failed, megabytes()));
         report(fmt::format("round {}, {} MB, last: {}", round, megabytes(), autoStats.result));
         g.autoTps = true;

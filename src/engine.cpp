@@ -1287,6 +1287,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         GJBaseGameLayer::removeObjectFromSection(o);
     }
     void addToSection(GameObject* o) {
+        // the game crashes on objects that some trigger or mod sent to nowhere, so put those far below the level
+        if (!(std::abs(o->m_positionX) < 1e8 && std::abs(o->m_positionY) < 1e8)) o->m_positionX = 0, o->m_positionY = -10000;
         GJBaseGameLayer::addToSection(o);
         if (g.mode == Mode::Auto && o->m_outerSectionIndex >= 0) a.unsorted.insert({o->m_outerSectionIndex, o->m_middleSectionIndex});
     }
