@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
         o.threads = 6, o.many = true;
         for (int rate = std::atoi(argv[5]); rate <= (argc > 7 ? std::atoi(argv[7]) : 960); rate += std::atoi(argv[6])) std::printf("%d%s ", rate, fits(w, s, until, 240, rate, o, rate > 1000 ? 6e7 : 2.5e6 * rate / 240, stop) ? "+" : "-"), std::fflush(stdout);
         auto const t0 = std::chrono::steady_clock::now();
-        std::printf("\ngaps say %.0f", rateOfGaps(w, s, until));
+        std::printf("\ngaps say %.0f", rateOfGaps(w, s, until, s));
         double const least = leastTps(w, s, until, 240, 1e6, o, stop, &s, until);
         std::printf("\nlowest %.0f, found in %.1f s\n", least, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         return 0;

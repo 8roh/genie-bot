@@ -12,6 +12,7 @@
 - Finds out which TPS a level needs before it starts flying: the one named in the description, or it tries the level in its simulation, and when there is no way through it measures the lowest rate that fits a click into that gap
 - **No TPS cap** for the Pathfinder: at tiny gaps it goes as high as it has to, up to the game's own 1,000,000. It aims at the middle of the gap with every tick there is
 - **Extreme two player levels**: it steers cubes in tunnels lower than they are, and ufos through stacks of up to seven black orbs, up to eight clicks in one tick. Each player is steered on its own, also when the other one is about to die
+- **Hovers in tiny gaps with any gamemode**: a ufo that has to spam a black orb between two blocks, or a cube that spams a blue one between spikes. It aims at the middle there, measures the TPS for it, and lets go and clicks again in the same tick when it was already holding
 - Remembers every pad and orb that was used, also where levels stack hundreds of them on one spot. It used to forget all but the last 20 and then planned with pads that no longer work
 - When it raises the TPS it keeps the way it already found
 - The smooth camera shows both players in duals, each with an icon and a line of its own

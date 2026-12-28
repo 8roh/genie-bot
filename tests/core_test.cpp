@@ -330,6 +330,25 @@ static void rate() {
     std::printf("tight gap: %.0f to %.0f tps\n", low, high);
     CHECK(low == 240 && high > 240 && high < 700);
     CHECK(least(300, -1) == 0); // no rate helps there
+    // a ufo between blocks that leave its core one unit, only spamming a black orb keeps it there
+    sim::World w;
+    w.objects.resize(4), w.end = 1000;
+    w.heights.assign(12, {300});
+    for (int i : {1, 2, 3}) {
+        auto& o = w.objects[i];
+        o.id = i, o.type = i < 3 ? sim::Solid : sim::BlackOrb, o.flags = i < 3 ? 0 : sim::Again, o.x = o.lastX = 200, o.y = o.lastY = i == 1 ? 280.f : i == 2 ? 320.f : 300.f;
+        o.box = {i < 3 ? 160.f : 100.f, o.y - (i < 3 ? 15 : 60), 260, o.y + (i < 3 ? 15 : 60)}, o.col = 2, o.row = static_cast<int16_t>(i + 1);
+    }
+    w.nearby = w.ids = {1, 2, 3}, w.rects = {w.objects[1].box, w.objects[2].box, w.objects[3].box};
+    for (int t = 0; t < 230; t++) w.frames.push_back({.solids = 2, .others = 1, .x = 60 + t * 1.2983f});
+    sim::State ufo;
+    ufo.freeCamera = true;
+    ufo.p[0].mode = sim::Ufo, ufo.p[0].x = 60, ufo.p[0].y = 300, ufo.p[0].speed = .9f, ufo.p[0].released = true;
+    sim::Solver held(std::make_shared<sim::World const>(sim::resampled(w, 0, 220, 3000. / 7 / 240, 7)), ufo, {.threads = 2, .width = 96, .many = true, .unit = 3000.f / 7 / 240});
+    for (int i = 0; i < 2000 && held.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::printf("held in a gap: x %.0f, %.1fM ticks\n", held.reached(), held.ticks() / 1e6);
+    CHECK(held.result() == sim::Solver::Solved);
+    held.stop();
     double const tiny = least(300.6f, .05f); // way over what the search can try tick by tick
     std::printf("tiny gap: %.0f tps\n", tiny);
     CHECK(tiny > 2000 && tiny < 60000);

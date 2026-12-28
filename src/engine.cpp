@@ -1982,16 +1982,16 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         // does the jump exist at this rate? asked when going back did not help, or right away in a level that needed more before
         if (result != sim::Solver::Solved && g.autoTps && g.tps < kMaxTps && (p.raised || p.cycles > 0 || (!p.afresh && !p.closed && p.back > 0 && (p.from == 0 || p.back >= 4 * g.tps))) && lasted > p.measured) {
             p.measured = lasted + static_cast<int>(g.tps / 4);
-            auto s = std::prev(p.real.upper_bound(p.from))->second, close = s; // from 3 s before the wall to 3 s behind it
-            s.dead = close.dead = false;
+            auto s = std::prev(p.real.upper_bound(p.from))->second, close = s, wall = s; // from 3 s before the wall to 3 s behind it
+            s.dead = close.dead = wall.dead = false;
             auto before = [&](sim::State& s, double seconds) { for (int t = 0; t < static_cast<int>(way.size()) && (t % sub || p.from + t < lasted - seconds * g.tps); t++) sim::Sim(*p.world, s).tick(way[t]); };
-            before(s, 3), before(close, 1);
+            before(s, 3), before(close, 1), before(wall, .02);
             sim::Solver::Options o;
             o.threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, 24);
             o.many = true;
             o.onThread = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
             p.probe = std::make_unique<Probe>();
-            p.probe->thread = std::thread([world = p.world, s, close, until = static_cast<int>((lasted + 3 * g.tps) / sub), past = static_cast<int>((lasted + .5 * g.tps) / sub), tps = g.tps, o, &probe = *p.probe] { probe.rate = sim::leastTps(*world, s, until, tps, kMaxTps, o, probe.stop, &close, past); });
+            p.probe->thread = std::thread([world = p.world, s, close, wall, until = static_cast<int>((lasted + 3 * g.tps) / sub), past = static_cast<int>((lasted + .5 * g.tps) / sub), tps = g.tps, o, &probe = *p.probe] { probe.rate = sim::leastTps(*world, s, until, tps, kMaxTps, o, probe.stop, &close, past, &wall); });
             return;
         }
         p.ticks += p.solver->ticks();

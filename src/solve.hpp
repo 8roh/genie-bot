@@ -117,7 +117,7 @@ public:
     Goals goals(Player const& p) const {
         Goals g;
         if (!p.flies() && p.mode != Cube) return g;
-        int const at = static_cast<int>((p.x - 6) / kColumn), dir = p.left ? -1 : 1;
+        int const dir = p.left ? -1 : 1, at = static_cast<int>((p.x - dir * (p.side() * .5f + 1)) / kColumn); // the one that its back is still in
         for (auto [first, last] : {std::pair{0, 8}, {9, 40}}) {
             std::array<float, 4> worse;
             size_t const from = g.n;
@@ -132,10 +132,15 @@ public:
         }
         return g;
     }
+    // as many as there are orbs and a jump after them. when it is held already, the first press needs one too
+    int canAgain(State const& s, int i) const {
+        int const n = Sim::canAgain(s.p[i]);
+        return std::min(7, n + (s.p[i].rings[0] && s.hold >> (w->two ? i : 0) & 1));
+    }
     // `hold` with the buttons that bring player `k` closer to that height
     uint8_t steer(State const& s, int k, float y, uint8_t hold, int only, int& ticks) const {
         auto& p = s.p[k];
-        int const again = std::min(7, Sim::canAgain(p));
+        int const again = canAgain(s, k);
         if (p.mode == Wave && !again) return hold | ((y > p.y) != p.down) << k;
         uint8_t best = hold;
         float least = 1e9f;
@@ -158,11 +163,12 @@ public:
         float lo, hi;
         bool deadly[2]; // a spike counts with all of the hitbox, a block only with the core
         float side(Player const& p, int i) const {
-            if (!deadly[i] && p.mode == Cube && (i == 0) == p.down) return 4.5f; // its head
-            return deadly[i] || p.mode != Wave ? p.side() * .5f : 1.5f;
+            if (p.mode == Wave) return deadly[i] ? p.side() * .5f : 1.5f;
+            if (!deadly[i] && (p.mode == Cube ? (i == 0) == p.down /* its head */ : hi - lo < p.side())) return 4.5f;
+            return p.side() * .5f;
         }
-        // a cube only needs it where it cant even stand upright: pads throw it at the ceiling and orbs back down, hundreds of times a second
-        bool steered(Player const& p) const { return p.flies() || (p.mode == Cube && !deadly[0] && !deadly[1] && hi - lo < p.side()); }
+        // a cube only needs it where it cant even stand upright, or barely fits between spikes: pads and orbs throw it up and down, hundreds of times a second
+        bool steered(Player const& p) const { return p.flies() || (p.mode == Cube && (deadly[0] || deadly[1] ? room(p) < 2 : hi - lo < p.side())); }
         float middle(Player const& p) const { return (lo + side(p, 0) + hi - side(p, 1)) * .5f; }
         float room(Player const& p) const { return hi - side(p, 1) - lo - side(p, 0); }
     };
@@ -276,7 +282,7 @@ private:
         for (int t = 0; t < length && !stopping && !together; t++) {
             l.next.clear();
             size_t ways = 0;
-            auto can = [&](State const& s, int i) { return s.dual || !i ? std::min(!o.many ? 1 : w->sub > 1 ? 3 : 7, Sim::canAgain(s.p[i])) : 0; };
+            auto can = [&](State const& s, int i) { return s.dual || !i ? std::min(!o.many ? 1 : w->sub > 1 ? 3 : 7, canAgain(s, i)) : 0; };
             for (auto& a : now) ways += 2 * (1 + std::max(can(a.s, 0), can(a.s, 1))) * (w->two && a.s.dual ? 2 * (1 + can(a.s, 1)) : 1);
             if (w->sub > 1) ways = now.size() * (w->two ? 128 : 16);
             size_t const slots = std::bit_ceil(ways * 2 + 16);
@@ -1036,16 +1042,15 @@ inline double fits(World const& w, State s, int until, double tps, double rate, 
     return static_cast<double>(std::max(1ll, solver.ticks()));
 }
 
-// The tightest gap for a wave between two frames says about which rate it takes: it has to turn around inside of it. 0 = no wave or no gap
-inline double rateOfGaps(World const& w, State const& s, int until) {
+// The tightest gap between two frames says about which rate it takes: the player has to turn around inside of it. 0 = no gap
+// `wall` = how the players are at the wall, they may change their mode on the way there
+inline double rateOfGaps(World const& w, State const& s, int until, State const& wall) {
     double most = 0;
     auto const gaps = Solver::findGaps(w);
-    for (auto& p : s.p) if (&p == s.p || s.dual) {
-        auto q = p;
-        q.mode = Wave;
-        double const speed = q.speed * speedOf(q.speed).x * 60 * (q.mini ? 2 : 1); // up or down, units per second
+    for (auto& q : wall.p) if (&q == wall.p || wall.dual) {
+        double const speed = q.mode == Wave ? q.speed * speedOf(q.speed).x * 60 * (q.mini ? 2 : 1) : 600; // up or down, units per second. the others: about what an orb does
         for (int c = static_cast<int>(w.frames[s.frame].x / Solver::kColumn), e = static_cast<int>(w.frames[std::min(until, w.ticks() - 1)].x / Solver::kColumn); c <= e && c < static_cast<int>(gaps.size()); c++)
-            if (c >= 0) for (auto& gap : gaps[c]) if (float const room = gap.room(q); room > 1e-4f) most = std::max(most, speed / room);
+            if (c >= 0) for (auto& gap : gaps[c]) if (float const room = gap.room(q); room > 1e-4f && gap.steered(q)) most = std::max(most, speed / room);
     }
     return most;
 }
@@ -1053,7 +1058,7 @@ inline double rateOfGaps(World const& w, State const& s, int until) {
 // The lowest rate that does, 0 = none up to `most`, `tps` = the rate is not the problem.
 // Every click window in between has to have a tick in it then, so this measures them without knowing where they are.
 // `wall` = right before the wall and `past` = right behind it: seconds are too much for the rates over 1000, and it only looks there if some gap is that tight
-inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop, State const* wall = nullptr, int past = 0) {
+inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop, State const* wall = nullptr, int past = 0, State const* at = nullptr /* the wall itself */) {
     double const frames = tps / w.sub, slow = std::min(most, 960.);
     double took = 0; // at the last rate that worked, a lower one does not get much more than that
     auto passes = [&](double rate) {
@@ -1071,8 +1076,8 @@ inline double leastTps(World const& w, State const& s, int until, double tps, do
         if (past == until || tps > 1000) break;
     }
     if (!high) {
-        double const guess = wall ? rateOfGaps(w, *wall, past) : 0;
-        if (guess <= 1000 || low >= most) return 0;
+        double const guess = wall ? rateOfGaps(w, *wall, past, at ? *at : *wall) : 0;
+        if (guess * 4 <= slow || low >= most) return 0;
         low = std::max(low, slow);
         took = 0;
         high = std::min(most, std::max(low * 1.5, guess));
