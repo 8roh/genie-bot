@@ -24,7 +24,7 @@ inline uint64_t owes(Player const& p) { return static_cast<uint64_t>(static_cast
 inline uint64_t keyOf(World const& w, State const& s, float fine, int only = -1) {
     auto cell = [](double v) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(v))); };
     uint64_t h = (only < 0 ? s.hold : s.hold & 1 << only) | s.dual << 2 | static_cast<uint64_t>(only == 1 ? s.frame2 : s.frame) << 3 ^ static_cast<uint64_t>(only == 1 ? s.place2 : s.place) << 24 ^ static_cast<uint64_t>(s.events) << 32;
-    h = mix(h, s.world | (only == 1 ? 0 : cell(s.lag * 2 * fine)) << 8);
+    h = mix(h, s.world | (only == 1 ? 0 : cell(s.lag * 2 * fine)) << 8 | static_cast<uint64_t>(only < 0 ? s.aimed : s.aimed & 1 << only) << 56);
     for (int i = 0; i < 1 + s.dual; i++) {
         if (only >= 0 && only != i) continue;
         auto& p = s.p[i];
@@ -47,6 +47,7 @@ public:
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
+        if (w->sub > 1) gaps = findGaps(*w);
         for (int g = 0; g < static_cast<int>(w->gates.size()); g++) {
             ahead[g] = w->ahead(g);
             for (int t = w->ticks(); t-- > 0 && !gateAt[g];) for (uint32_t i = w->frames[t].at + w->frames[t].others + w->frames[t].solids, e = i + w->frames[t].hazards; i < e; i++)
@@ -67,10 +68,123 @@ public:
     int backs() const { return returns.load(); }
     int width() const { return widthNow.load(); }
     bool sealed(int gate) const { return !w->gates[gate].must && closedAt[gate] > 0 && closedAt[gate] + 3 >= survived / kTicks; } // it got no further than there
-    std::vector<uint8_t> const& route() const { return found; } // buttons by tick, see State::hold, only when it is not running any more
+    std::vector<uint8_t> const& route() const { return found; } // buttons by frame, see State::hold, only when it is not running any more
+    std::vector<uint8_t> inputs() const { // and by tick
+        if (w->sub == 1) return found;
+        std::vector<uint8_t> out;
+        out.reserve(found.size() * w->sub);
+        State s = first;
+        s.dead = s.done = false;
+        for (auto way : found) drive(s, way, -1, &out);
+        return out;
+    }
+    // One frame. At more than 1000 tps that is many ticks, too many to try something in each of them. But nearly all of it is easy, what needs such
+    // a rate are gaps that are barely bigger than the player. So there is a second kind of move: steer to the middle of one, with the full rate.
+    struct Driven { bool shared = false; int sealed = 0, ticks = 0; };
+    Driven drive(State& s, uint8_t way, int only, std::vector<uint8_t>* out = nullptr) const {
+        Driven d;
+        bool const both = w->two && s.dual;
+        float goal[2]{};
+        s.aimed = 0;
+        for (int k = 0; k < 1 + both; k++) if (way >> k & kAim) {
+            auto const all = goals(s.p[k]);
+            size_t const which = (way >> k & 1) | (way >> k & 4) / 2 | (way >> k & 16) / 4;
+            goal[k] = which < all.n ? all.y[which] : s.p[k].y;
+        }
+        for (int t = 0; t < w->sub && !s.dead && !s.done; t++) {
+            uint8_t hold = 0;
+            for (int k = 0; k < 2; k++) if (!(way >> k & kAim)) hold |= way & (t ? 1 : 1 | Sim::kAgain | Sim::kTwice) << k;
+            for (int k = 0; k < 1 + both; k++) if (way >> k & kAim && (only < 0 || only == k)) hold = steer(s, k, goal[k], hold, only, d.ticks);
+            Sim sim(*w, s);
+            hold = sim.allowed(hold);
+            sim.tick(hold, only);
+            d.ticks++, d.shared |= sim.shared;
+            if (s.dead) d.sealed = sim.sealed;
+            if (out) out->push_back(hold);
+        }
+        for (int k = 0; k < 1 + both; k++) if (way >> k & kAim && std::abs(s.p[k].y - goal[k]) < .15f) s.aimed |= 1 << k;
+        return d;
+    }
+    Driven advance(State& s, uint8_t way, int only) const {
+        if (w->sub > 1) return drive(s, way, only);
+        Sim sim(*w, s);
+        sim.tick(way, only);
+        return {sim.shared, sim.sealed, 1};
+    }
+    struct Goals { std::array<float, 8> y; size_t n = 0; };
+    // the middle of the gaps ahead: the four nearest, and the four tightest a bit further on, those have to be aimed at early
+    Goals goals(Player const& p) const {
+        Goals g;
+        if (!p.flies()) return g;
+        int const at = static_cast<int>((p.x - 6) / kColumn), dir = p.left ? -1 : 1;
+        for (auto [first, last] : {std::pair{0, 8}, {9, 40}}) {
+            std::array<float, 4> worse;
+            size_t const from = g.n;
+            for (int i = first; i <= last; i++) if (int const c = at + i * dir; c >= 0 && c < static_cast<int>(gaps.size())) for (auto& gap : gaps[c]) {
+                float const y = gap.middle(p), away = std::abs(y - p.y), room = gap.room(p), by = first ? room : away;
+                if (room <= 0 || away > 12 + i * kColumn * 2.2f || std::any_of(g.y.begin(), g.y.begin() + g.n, [&](float o) { return std::abs(o - y) < .004f; })) continue;
+                size_t k = g.n < from + 4 ? g.n++ - from : worse[3] > by ? 3 : 4;
+                if (k > 3) continue;
+                for (; k > 0 && worse[k - 1] > by; k--) worse[k] = worse[k - 1], g.y[from + k] = g.y[from + k - 1];
+                worse[k] = by, g.y[from + k] = y;
+            }
+        }
+        return g;
+    }
+    // `hold` with the buttons that bring player `k` closer to that height
+    uint8_t steer(State const& s, int k, float y, uint8_t hold, int only, int& ticks) const {
+        auto& p = s.p[k];
+        int const again = Sim::canAgain(p);
+        if (p.mode == Wave && !again) return hold | ((y > p.y) != p.down) << k;
+        uint8_t best = hold;
+        float least = 1e9f;
+        for (int way : {0, 1, 4, 5}) if (way < 4 || again) {
+            State x = s;
+            Sim sim(*w, x);
+            auto const now = static_cast<uint8_t>(hold | way << k);
+            sim.tick(sim.allowed(now), only);
+            ticks++;
+            if (x.dead) continue;
+            auto& q = x.p[k];
+            float const ahead = p.mode == Wave ? 0 : 3 / w->frames[0].dt; // the others cant stop at once
+            float const off = std::abs(q.y + (q.y - p.y) * ahead - y) + (q.dashing && std::abs(q.dashY) > .05 ? 5.f : 0.f) + (way > 3 ? 1e-5f : 0.f);
+            if (off < least) least = off, best = now;
+        }
+        return best;
+    }
+    struct Gap {
+        float lo, hi;
+        bool deadly[2]; // a spike counts with all of the hitbox, a block only with the core
+        float side(Player const& p, int i) const { return deadly[i] || p.mode != Wave ? p.side() * .5f : 1.5f; }
+        float middle(Player const& p) const { return (lo + side(p, 0) + hi - side(p, 1)) * .5f; }
+        float room(Player const& p) const { return hi - side(p, 1) - lo - side(p, 0); }
+    };
+    static constexpr float kColumn = 8;
+    using Gaps = std::vector<std::vector<Gap>>; // by column, up to 45 units high
+    static Gaps findGaps(World const& w) {
+        Gaps all(static_cast<size_t>(std::clamp(w.end / kColumn, 0.f, 1e6f)) + 2);
+        std::vector<bool> seen(all.size());
+        std::vector<std::pair<Rect, bool>> spans;
+        for (auto frames : {&w.frames, &w.second}) for (auto& f : *frames) for (int ahead : {0, 3}) { // how it is when someone gets there, or a bit before
+            int const c = static_cast<int>(f.x / kColumn) + ahead;
+            if (c < 0 || c >= static_cast<int>(all.size()) || seen[c]) continue;
+            seen[c] = true;
+            float const x0 = c * kColumn, x1 = x0 + kColumn;
+            spans.clear();
+            for (uint32_t i = f.at + f.others, solids = i + f.solids, e = solids + f.hazards; i < e; i++) if (auto& r = w.rects[i]; r.x1 > x0 && r.x0 < x1) spans.push_back({r, i >= solids});
+            std::sort(spans.begin(), spans.end(), [](auto& a, auto& b) { return a.first.y0 < b.first.y0; });
+            for (size_t i = 1, top = 0; i < spans.size(); i++) {
+                if (float const room = spans[i].first.y0 - spans[top].first.y1; room > .5f && room < 45) all[c].push_back({spans[top].first.y1, spans[i].first.y0, {spans[top].second, spans[i].second}});
+                if (spans[i].first.y1 > spans[top].first.y1) top = i;
+            }
+        }
+        return all;
+    }
+    Gaps gaps;
 
 private:
-    static constexpr int kTicks = 16, kBits = 6; // for each of them
+    static constexpr int kTicks = 16, kBits = 8; // for each of them
+    static constexpr uint8_t kAim = 64; // (<< player) flies to a gap ahead instead. which one is in the other bits, see drive()
     using Bits = unsigned __int128;
     // in 2 player levels they mostly dont care about each other, so solve them alone (`split`)
     // and any p1 goes with any p2 that has the same State::events
@@ -157,26 +271,30 @@ private:
             size_t ways = 0;
             auto can = [&](State const& s, int i) { return s.dual || !i ? std::min(o.many ? 3 : 1, Sim::canAgain(s.p[i])) : 0; };
             for (auto& a : now) ways += 2 * (1 + std::max(can(a.s, 0), can(a.s, 1))) * (w->two && a.s.dual ? 2 * (1 + can(a.s, 1)) : 1);
+            if (w->sub > 1) ways = now.size() * (w->two ? 128 : 16);
             size_t const slots = std::bit_ceil(ways * 2 + 16);
             l.table.assign(slots, 0);
             for (auto& a : now) {
                 bool const both = w->two && a.s.dual;
                 int const again[2] = {both ? can(a.s, 0) : std::max(can(a.s, 0), can(a.s, 1)), both ? can(a.s, 1) : 0};
-                for (uint8_t way = 0; way < (again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); way++) {
-                    if ((!both && way & 2) || (only == 0 && way & 0b101010) || (only == 1 && way & 0b010101)) continue;
-                    if (Sim::extra(way, 0) > again[0] || Sim::extra(way, 1) > again[1]) continue;
+                size_t const aims[2] = {w->sub > 1 ? goals(a.s.p[0]).n : 0, w->sub > 1 && both ? goals(a.s.p[1]).n : 0};
+                for (int all = 0; all < (w->sub > 1 ? 256 : again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); all++) {
+                    auto const way = static_cast<uint8_t>(all);
+                    if ((!both && way & 0b10101010) || (only == 0 && way & 0b10101010) || (only == 1 && way & 0b01010101)) continue;
+                    bool can = true;
+                    for (int k : {0, 1}) can = can && (way >> k & kAim ? static_cast<size_t>((way >> k & 1) | (way >> k & 4) / 2 | (way >> k & 16) / 4) < aims[k] : Sim::extra(way, k) <= again[k]);
+                    if (!can) continue;
                     auto& b = l.next.emplace_back(a);
                     b.s.dead = false;
-                    uint8_t const hold = way;
-                    Sim sim(*w, b.s);
-                    if (sim.allowed(hold) != hold) { l.next.pop_back(); continue; } // it does nothing, the same as another way
-                    sim.tick(hold, only);
-                    l.ticks++;
-                    if (only >= 0 && (sim.shared || b.s.done)) { together = true; return; }
-                    if (b.s.dead && sim.sealed) closedAt[sim.sealed - 1] = stepNow;
+                    uint8_t const hold = way, asks = way & kAim * 3 ? static_cast<uint8_t>(way >> 6 | (way & kAim ? 0 : way & 0b010101) | (way & kAim * 2 ? 0 : way & 0b101010)) : way;
+                    if (Sim(*w, b.s).allowed(asks) != asks) { l.next.pop_back(); continue; } // it does nothing, the same as another way
+                    auto const did = advance(b.s, hold, only);
+                    l.ticks += did.ticks;
+                    if (only >= 0 && (did.shared || b.s.done)) { together = true; return; }
+                    if (b.s.dead && did.sealed) closedAt[did.sealed - 1] = stepNow;
                     if (b.s.dead || blocked(a.s, b.s, only) || (t == length - 1 && lost(b.s, only))) { l.next.pop_back(); continue; }
                     b.bits |= static_cast<Bits>(hold) << kBits * t;
-                    b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += 2 * std::max(Sim::extra(hold, 0), Sim::extra(hold, 1));
+                    b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += hold & kAim * 3 ? 2 : 2 * std::max(Sim::extra(hold, 0), Sim::extra(hold, 1));
                     b.key = mix(keyOf(*w, b.s, fine, only), opens(b.s, only));
                     size_t at = b.key & (slots - 1);
                     while (l.table[at] && l.next[l.table[at] - 1].key != b.key) at = (at + 1) & (slots - 1);
@@ -229,11 +347,11 @@ private:
             size_t t = at;
             for (bool ok = true; ok && t < o.rest.size() && !s.dead && !s.done; t++) {
                 State const was = s;
-                Sim(*w, s).tick(o.rest[t]);
+                advance(s, o.rest[t], -1);
                 ok = !blocked(was, s, -1);
                 if (!ok) s.dead = true;
             }
-            simulated += t - at;
+            simulated += (t - at) * w->sub;
             // that plan may end in the middle of the level, if the recording did back then
             if (!s.dead && (s.done || s.frame >= std::min(o.until, w->ticks() - 1))) return nearest[i].second;
             if (t - at > lasts.second) lasts = {nearest[i].second, t - at};
@@ -304,6 +422,7 @@ private:
                 way = mix(way, what | static_cast<uint64_t>(rows[i][row(p)]) << 16 | static_cast<uint64_t>(ahead) << 32);
                 kind = mix(kind, static_cast<uint64_t>(static_cast<int64_t>(std::floor(p.y / 12))) << 20 ^ (static_cast<uint64_t>(static_cast<int64_t>(std::floor(p.vy / 3))) & 0xff) << 8 ^ what << 40 ^ p.ground ^ owes(p) << 56);
             }
+            for (int i = 0; i < 2; i++) if (counts(s, i) && s.aimed >> i & 1) way = mix(way, std::llround(s.p[i].y * 2) << 2 | i); // at the height of a gap: like a lane of its own
             x.way = static_cast<uint32_t>(way >> 32);
             x.rank = next(kind) + 8 * x.twin;
         }
@@ -502,7 +621,7 @@ private:
                 for (int t = 0; t < kTicks; t++) {
                     auto const hold = buttons(part.bits[k], t);
                     x.clicks += ((hold ^ x.s.hold) & 3) != 0;
-                    Sim(*w, x.s).tick(hold, steps[from].split ? who : -1);
+                    advance(x.s, hold, steps[from].split ? who : -1);
                 }
                 x.from = part.from[k], x.from2 = part.from2[k], x.bits = part.bits[k];
             }
@@ -542,7 +661,7 @@ private:
             auto& x = out.emplace_back(a[i]);
             x.from = a[i].from, x.from2 = b[j].from, x.bits = 0, x.clicks += b[j].clicks;
             x.s.p[1] = two.p[1], x.s.frame2 = two.frame2, x.s.clicks[1] = two.clicks[1];
-            x.s.hold = (one.hold & 1) | (two.hold & 2);
+            x.s.hold = (one.hold & 1) | (two.hold & 2), x.s.aimed = (one.aimed & 1) | (two.aimed & 2);
             // each one knows where it has been
             x.s.used.fill(0), x.s.kept.fill(0);
             size_t used = 0, kept = 0;
@@ -795,7 +914,7 @@ private:
             for (int t = 0; t < length; t++) {
                 uint8_t const hold = o.rest[at + t];
                 x.bits |= static_cast<Bits>(hold) << kBits * t;
-                Sim(*w, x.s).tick(hold);
+                advance(x.s, hold, -1);
             }
             Step made;
             made.part[0] = {{x.from}, {x.from2}, {x.s.events}, {cell(x.s, -1)}, {1}, heights({x}), {x.bits}, {}};
@@ -843,10 +962,11 @@ private:
     }
 };
 
-// The recording from tick `from` to `until` with `ratio` times as many ticks, which are where they would be if all of it ran at that rate.
+// The recording from frame `from` to `until` with `ratio` times as many frames of `sub` ticks, which are where they would be if all of it ran at that rate.
 // shortcut: nothing for teleports to unrecorded places and no other recordings, add `places` when one of those levels gets a wrong rate
-inline World resampled(World const& w, int from, int until, double ratio) {
+inline World resampled(World const& w, int from, int until, double ratio, int sub = 1) {
     World r;
+    r.sub = sub;
     r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.spots = w.spots;
     r.sectionX = w.sectionX, r.sectionY = w.sectionY, r.ceiling = w.ceiling, r.end = w.end;
     r.fixGravity = w.fixGravity, r.circles = w.circles, r.noSqueeze = w.noSqueeze, r.unlinked = w.unlinked, r.legacyRobot = w.legacyRobot;
@@ -859,7 +979,8 @@ inline World resampled(World const& w, int from, int until, double ratio) {
                 auto const [it, isNew] = have.emplace(static_cast<uint64_t>(w.nearby[i]) << 1 | moves, static_cast<uint32_t>(r.objects.size()));
                 if (isNew) {
                     auto& o = r.objects.emplace_back(w.objects[w.nearby[i]]);
-                    if (!moves) o.lastX = o.x, o.lastY = o.y, o.lastAngle = o.angle;
+                    float const part = moves ? static_cast<float>(w.sub) / sub : 0; // of what it moved in that tick
+                    if (part != 1) o.lastX = o.x - (o.x - o.lastX) * part, o.lastY = o.y - (o.y - o.lastY) * part, o.lastAngle = o.angle - (o.angle - o.lastAngle) * part;
                 }
                 r.nearby.push_back(it->second), r.rects.push_back(w.rects[i]), r.ids.push_back(w.ids[i]);
             }
@@ -877,8 +998,8 @@ inline World resampled(World const& w, int from, int until, double ratio) {
             bool const fresh = to.empty() || at - i < next - at; // no part of this tick was there yet
             Frame f = a;
             f.x += (b.x - a.x) * into, f.y += (b.y - a.y) * into;
-            f.dt *= static_cast<float>(next - at);
-            f.chase = std::min(1.f, f.chase * static_cast<float>(next - at));
+            f.dt *= static_cast<float>((next - at) * w.sub / sub);
+            f.chase = std::min(1.f, f.chase * static_cast<float>((next - at) * w.sub / sub));
             if (!fresh) f.jump[0] = f.jump[1] = 0;
             f.at = list(a.at, a.others + a.solids + a.hazards, fresh);
             f.followAt = list(a.followAt, a.follow, fresh);
@@ -891,35 +1012,70 @@ inline World resampled(World const& w, int from, int until, double ratio) {
     return r;
 }
 
-// how many simulated ticks it took to find a way from `s` to tick `until` (both counted at `tps`) with clicks at `rate`, 0 = there is none
-inline double fits(World const& w, State s, int until, double tps, double rate, Solver::Options o, double budget, std::atomic<bool> const& stop) {
-    auto const part = std::make_shared<World>(resampled(w, s.frame, until, rate / tps));
-    s.frame = s.frame2 = s.place = s.place2 = s.world = 0;
+// how many simulated ticks it took to find a way from `s` to frame `until` of the recording with clicks at `rate`, 0 = there is none
+// `tps` is that of its frames, so of the recording / World::sub
+inline double fits(World const& w, State s, int until, double tps, double rate, Solver::Options o, double budget, std::atomic<bool> const& stop, std::vector<std::array<float, 3>>* path = nullptr /* x, y and button of the first player */) {
+    int const sub = subOf(rate);
+    auto const part = std::make_shared<World>(resampled(w, s.frame, until, rate / sub / tps, sub));
+    s.frame = s.frame2 = s.place = s.place2 = s.part = s.world = 0;
     s.dead = s.done = false;
     o.rest.clear(), o.guide = {};
-    o.unit = static_cast<float>(rate / 240);
+    o.unit = static_cast<float>(rate / sub / 240);
+    if (sub > 1) o.width = 96;
     Solver solver(part, s, o);
     while (solver.result() == Solver::Running && solver.ticks() < budget && !stop) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    return solver.result() == Solver::Solved ? static_cast<double>(std::max(1ll, solver.ticks())) : 0;
+    if (solver.result() != Solver::Solved) return 0;
+    if (path) for (auto hold : solver.inputs()) Sim(*part, s).tick(hold), path->push_back({s.p[0].x, s.p[0].y, static_cast<float>(hold & 1)});
+    return static_cast<double>(std::max(1ll, solver.ticks()));
+}
+
+// The tightest gap for a wave between two frames says about which rate it takes: it has to turn around inside of it. 0 = no wave or no gap
+inline double rateOfGaps(World const& w, State const& s, int until) {
+    double most = 0;
+    auto const gaps = Solver::findGaps(w);
+    for (auto& p : s.p) if (&p == s.p || s.dual) {
+        auto q = p;
+        q.mode = Wave;
+        double const speed = q.speed * speedOf(q.speed).x * 60 * (q.mini ? 2 : 1); // up or down, units per second
+        for (int c = static_cast<int>(w.frames[s.frame].x / Solver::kColumn), e = static_cast<int>(w.frames[std::min(until, w.ticks() - 1)].x / Solver::kColumn); c <= e && c < static_cast<int>(gaps.size()); c++)
+            if (c >= 0) for (auto& gap : gaps[c]) if (float const room = gap.room(q); room > 1e-4f) most = std::max(most, speed / room);
+    }
+    return most;
 }
 
 // The lowest rate that does, 0 = none up to `most`, `tps` = the rate is not the problem.
 // Every click window in between has to have a tick in it then, so this measures them without knowing where they are.
-inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop) {
+// `wall` = right before the wall and `past` = right behind it: seconds are too much for the rates over 1000, and it only looks there if some gap is that tight
+inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop, State const* wall = nullptr, int past = 0) {
+    double const frames = tps / w.sub, slow = std::min(most, 960.);
     double took = 0; // at the last rate that worked, a lower one does not get much more than that
     auto passes = [&](double rate) {
-        double const all = 2.5e6 * rate / tps, now = fits(w, s, until, tps, rate, o, took ? std::min(all, 3 * took + 5e5) : all, stop);
+        bool const fast = rate > 1000;
+        double const all = fast ? 6e7 : (w.two ? 5e6 : 2.5e6) * rate / 240, now = fits(w, fast ? *wall : s, fast ? past : until, frames, rate, o, took ? std::min(all, 3 * took + 5e5) : all, stop);
         if (now) took = now;
         return now > 0;
     };
-    if (fits(w, s, until, tps, tps, o, 1e7, stop)) return tps; // gets more, so a wall that is just hard does not count
-    double low = tps, high = std::min(most, tps * 2);
-    while (!stop && !passes(high)) {
-        if (high >= most) return 0;
-        low = high, high = std::min(most, high * 2);
+    double low = tps, high = 0;
+    // shortly behind the wall there may be another one that takes even more, so if there is no way through all of it, just past this one is fine too
+    for (int const to : {until, past}) if (!high && to > s.frame) {
+        until = to;
+        if (tps <= 1000 ? fits(w, s, until, frames, tps, o, 1e7, stop) > 0 : passes(tps)) return tps; // gets more, so a wall that is just hard does not count
+        if (low < slow && passes(slow)) high = slow; // if that is too slow, so is everything below
+        if (past == until || tps > 1000) break;
     }
-    while (!stop && high - low > std::max(1., low * .01)) {
-        double const middle = std::round((low + high) / 2);
+    if (!high) {
+        double const guess = wall ? rateOfGaps(w, *wall, past) : 0;
+        if (guess <= 1000 || low >= most) return 0;
+        low = std::max(low, slow);
+        took = 0;
+        high = std::min(most, std::max(low * 1.5, guess));
+        while (!stop && !passes(high)) {
+            if (high >= most || high > guess * 4) return 0;
+            low = high, high = std::min(most, high * 2);
+        }
+    }
+    while (!stop && high - low > std::max(1., low * (low < 960 ? .01 : .05))) {
+        double const middle = std::round(std::sqrt(low * high)); // low ones are more likely, and faster to try
         (passes(middle) ? high : low) = middle;
     }
     return stop ? 0 : high;

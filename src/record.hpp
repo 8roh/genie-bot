@@ -25,6 +25,7 @@ public:
         *this = {};
         avoid = std::move(keep);
         w.first = tick;
+        w.sub = sim::subOf(g.tps);
         w.sectionX = 1 / gl->m_sectionXFactor, w.sectionY = 1 / gl->m_sectionYFactor;
         w.ceiling = gl->m_maxGameplayY;
         w.end = gl->m_levelLength;
@@ -113,6 +114,54 @@ public:
             }
         }
         w.frames.push_back(f); // last, `take` counts the ticks by them
+    }
+
+    // For the editor, where nobody flies: the level as it is there, on the way of somebody with that speed. Nothing moves
+    void still(GJBaseGameLayer* gl, float from, float until, float speed) {
+        begin(gl, 0);
+        w.sub = 1, w.end = until + 100;
+        w.ceiling = 1e9f; // only known while someone plays
+        w.sectionX = w.sectionY = 100;
+        for (auto& c : w.heights) c.clear();
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (float const x = o->getPositionX(); touchable(o) && x >= 0 && x < 1e7f) {
+            auto const c = static_cast<size_t>(x / w.sectionX);
+            if (w.heights.size() <= c) w.heights.resize(c + 1);
+            w.heights[c].push_back(o->getPositionY());
+        }
+        for (auto& c : w.heights) std::sort(c.begin(), c.end());
+        w.places.clear(), w.columns = 0;
+        before = beforeY = {-1e6f, -1e6f};
+        struct Seen { uint32_t i; int c, r; float x0, x1; };
+        std::vector<Seen> all;
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) {
+            auto const at = o->getPosition();
+            int const c = static_cast<int>(at.x / w.sectionX), r = static_cast<int>(at.y / w.sectionY);
+            if (uint32_t const i = at.x < 0 || at.y < 0 ? 0 : update(o, c, r)) {
+                auto& s = w.objects[i];
+                float const wide = s.type == sim::Slope ? (s.box.x1 - s.box.x0) * .5f : 0;
+                Seen const seen{i, c, r, std::min(s.box.x0 - wide, s.x - s.radius) - side, std::max(s.box.x1 + wide, s.x + s.radius) + side};
+                if (seen.x1 > from && seen.x0 < until) all.push_back(seen);
+            }
+        }
+        std::stable_sort(all.begin(), all.end(), [](auto& a, auto& b) { return std::pair(a.c, a.r) < std::pair(b.c, b.r); }); // the order of the game
+        std::vector<uint32_t> list, last;
+        for (float x = from; x < until; x += static_cast<float>(speed * sim::speedOf(speed).x * .25)) {
+            sim::Frame f;
+            f.x = x;
+            for (auto& l : now) l.clear();
+            for (auto& s : all) if (s.x0 <= x && x <= s.x1) {
+                auto& o = w.objects[s.i];
+                now[sim::kindOf(o.type)].push_back(s.i);
+                if (o.type == sim::Modifier && o.box.x0 < x + 15 && x < o.box.x1) switch (o.special) { case 200: speed = .7f; break; case 201: speed = .9f; break; case 202: speed = 1.1f; break; case 203: speed = 1.3f; break; case 1334: speed = 1.6f; break; default: break; }
+            }
+            list.clear();
+            for (auto& l : now) list.insert(list.end(), l.begin(), l.end());
+            f.others = static_cast<uint16_t>(now[0].size()), f.solids = static_cast<uint16_t>(now[1].size()), f.hazards = static_cast<uint16_t>(now[2].size());
+            if (!w.frames.empty() && list == last) f.at = w.frames.back().at;
+            else { f.at = static_cast<uint32_t>(w.nearby.size()); for (auto i : list) add(i); }
+            last = list;
+            w.frames.push_back(f);
+        }
     }
 
     void jump(TeleportPortalObject* t, int player) { // a trigger does this, after the tick was already recorded
@@ -331,6 +380,7 @@ private:
                 if (avoid) s.type = sim::Hazard, s.radius = 0;
                 if (gate != gated.end()) s.gate = gate->second;
                 s.flags |= follows;
+                if (w.sub > 1) lastX = s.x - (s.x - lastX) / w.sub, lastY = s.y - (s.y - lastY) / w.sub, lastAngle = s.angle - (s.angle - lastAngle) / w.sub;
                 s.lastX = lastX, s.lastY = lastY, s.lastAngle = lastAngle, s.col = static_cast<int16_t>(c), s.row = static_cast<int16_t>(r);
                 k.at = static_cast<uint32_t>(w.objects.size());
                 w.objects.push_back(s);

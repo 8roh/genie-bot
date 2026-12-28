@@ -283,7 +283,7 @@ static void rate() {
         auto const twice = sim::resampled(w, 10, 110, 2.5);
         CHECK(twice.ticks() == 250 && std::abs(twice.frames[5].x - w.frames[12].x) < .01f && std::abs(twice.frames[7].dt - .1f) < 1e-5f);
         std::atomic<bool> const stop = false;
-        return sim::leastTps(w, s, 250, 240, 960, {.threads = 2, .width = 64}, stop);
+        return sim::leastTps(w, s, 250, 240, room < 1 ? 1e6 : 960, {.threads = 2, .width = 64}, stop, &s, 250);
     };
     CHECK(least(300, 20) == 240);
     double low = 1e9, high = 0;
@@ -291,6 +291,9 @@ static void rate() {
     std::printf("tight gap: %.0f to %.0f tps\n", low, high);
     CHECK(low == 240 && high > 240 && high < 700);
     CHECK(least(300, -1) == 0); // no rate helps there
+    double const tiny = least(300.6f, .05f); // way over what the search can try tick by tick
+    std::printf("tiny gap: %.0f tps\n", tiny);
+    CHECK(tiny > 2000 && tiny < 60000);
 }
 
 // A spike in the way that only goes away after a click on an orb long before.

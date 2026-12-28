@@ -953,6 +953,12 @@ public:
         applyVsync();
         updateLabels();
         updateEditorPath();
+        // 8ro's editor utils asks for this and then opens the level
+        if (auto pl = PlayLayer::get(); pl && pl->m_started && !pl->m_isPaused && Mod::get()->getSavedValue<bool>("find-path")) {
+            Mod::get()->setSavedValue("find-path", false);
+            g.autoTps = true;
+            setMode(Mode::Auto);
+        }
     }
 };
 

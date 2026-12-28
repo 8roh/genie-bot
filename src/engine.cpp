@@ -764,7 +764,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     }
 
     int checkCollisions(PlayerObject* p, float dt, bool ignoreDamage) {
-        if (a.taping && s_driving && !g.simulating && !std::exchange(a.taped, true)) a.tape.frame(dt);
+        if (a.taping && s_driving && !g.simulating && !std::exchange(a.taped, true) && (g.frame - 1) % a.tape.w.sub == 0) a.tape.frame(dt);
         return GJBaseGameLayer::checkCollisions(p, dt, ignoreDamage);
     }
 
@@ -1656,7 +1656,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     // is the player where the sim says it is? if not were just scouting from here
     void pilotTick() {
         auto& p = a.pilot;
-        int const t = g.frame;
+        int const t = g.frame, sub = a.tape.w.sub;
+        if (t % sub && !a.died) return; // between two frames
         bool const over = t >= static_cast<int>(p.route.size()) + p.beyond;
         auto const at = m_player1->getPosition();
         auto other = [&](PlayerObject* player, int i) { auto const at = player->getPosition(); return std::abs(p.want[t][i] - at.x) > .05f || std::abs(p.want[t][i + 1] - at.y) > .05f; };
@@ -1665,15 +1666,15 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (a.died || over || off) {
             p.lost = t;
             p.died = a.died;
-            if (a.died) p.mines.push_back({t, a.killed.x, a.killed.y, a.killedV, a.killedSecond});
+            if (a.died) p.mines.push_back({t / sub, a.killed.x, a.killed.y, a.killedV, a.killedSecond});
             a.scouting = true;
             p.flown = std::min(p.flown, t);
             if (auto two = m_gameState.m_isDualMode ? m_player2 : nullptr) log::info("pilot: second at x {:.2f} y {:.2f}{}", two->getPositionX(), two->getPositionY(), a.died ? a.killedSecond ? ", it died" : ", the first died" : "");
             log::info("pilot: {} at tick {}, x {:.1f} y {:.2f}{}", a.died ? "died" : off ? "elsewhere" : "end of the route", t, at.x, at.y, off ? fmt::format(", expected y {:.2f}", p.want[t][1 + 3 * p.second]) : a.died ? fmt::format(", object {}", a.killer) : "");
         }
-        if ((p.lost >= 0 && !p.died) || t % 8 == 0) {
+        if (t % sub == 0 && ((p.lost >= 0 && !p.died) || t % (8 * sub) == 0)) {
             auto& s = p.real.emplace(t, a.tape.state(true)).first->second;
-            s.frame = s.frame2 = t;
+            s.frame = s.frame2 = t / sub;
             if (t > 0 && t <= static_cast<int>(p.route.size())) s.hold = p.route[t - 1] & 3; // the games own value is wrong for player 2 sometimes
         }
     }
@@ -1725,7 +1726,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.from = it->first;
         p.world->mines = p.mines;
         if (p.back > 8 * g.tps) p.shuts.clear(); // they may be what is in the way
-        if (auto const at = std::prev(p.real.upper_bound(std::max(0, p.lost - p.closed))); p.closed) p.shuts = {{at->first, at->second.p[0].y}};
+        if (auto const at = std::prev(p.real.upper_bound(std::max(0, p.lost - p.closed))); p.closed) p.shuts = {{at->first / p.world->sub, at->second.p[0].y}};
         p.world->shuts = p.shuts;
         p.world->spots.clear();
         for (auto o : p.visit) {
@@ -1735,9 +1736,11 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         sim::Solver::Options o;
         o.threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, 24);
         o.seed = 1 + p.rounds + 100 * p.cycles + p.back; // another way every time
-        if (static_cast<int>(p.best.size()) > p.lost + 2 * g.tps) o.guide = p.best; // it does not end right there
-        if (p.from < static_cast<int>(p.plan.size()) && p.same < 2) o.rest.assign(p.plan.begin() + p.from, p.plan.end());
-        o.unit = static_cast<float>(g.tps / 240);
+        int const sub = p.world->sub;
+        if (static_cast<int>(p.best.size()) > p.lost + 2 * g.tps) for (size_t t = 0; t < p.best.size(); t += sub) o.guide.push_back(p.best[t]); // it does not end right there
+        if (p.from / sub < static_cast<int>(p.plan.size()) && p.same < 2) o.rest.assign(p.plan.begin() + p.from / sub, p.plan.end());
+        o.unit = static_cast<float>(g.tps / sub / 240);
+        if (sub > 1) o.width = 96; // each of them takes that many times longer
         o.few = !p.hard;
         o.aside = p.back >= 4 * g.tps; // the usual way first. always looking for others got stuck at 53 % of Carmine Bullet
         o.many = p.raised || p.cycles > 0 || p.back == static_cast<int>(2 * g.tps); // one try for each wall, or when nothing else worked. always was 59 instead of 77 % there
@@ -1840,7 +1843,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 return !a.completed && m_player1->getPositionX() > -300 && g.frame < p.moved + 10 * g.tps && !((autoStats.tries > 8 || p.heavy) && p.lost >= 0 && g.frame > p.lost + 20 * g.tps);
             };
             do {
-                runTicks(24);
+                runTicks(std::max(24, static_cast<int>(g.tps / 1000)));
                 if (p.lost < 0) if (float const percent = m_player1->getPositionX() / m_levelLength * 100; percent > autoStats.best) {
                     autoStats.best = std::min(percent, 100.f);
                     a.furthest = camera();
@@ -1870,7 +1873,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             if (old && p.world->columns) { // teleports: the other recordings still know stuff
                 old->others.clear();
                 p.olds.insert(p.olds.begin(), old);
-                int const seen = p.furthest + static_cast<int>(g.tps);
+                int const seen = (p.furthest + static_cast<int>(g.tps)) / p.world->sub;
                 std::erase_if(p.olds, [&](auto const& o) { // it went the same way
                     for (int t = 0; t < std::min({seen, o->ticks(), p.world->ticks()}); t++) if (std::abs(o->frames[t].x - p.world->frames[t].x) > 2) return false;
                     return true;
@@ -1898,7 +1901,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 }
                 log::info("pilot: {}", p.explained ? "understood" : "still not understood");
                 // no idea what killed it, so dont go where the sim thought it was either
-                if (p.died && !p.explained && p.lost < static_cast<int>(p.want.size())) p.mines.push_back({p.lost, p.want[p.lost][p.second * 3], p.want[p.lost][p.second * 3 + 1], p.want[p.lost][p.second * 3 + 2], p.second});
+                if (p.died && !p.explained && p.lost < static_cast<int>(p.want.size())) p.mines.push_back({p.lost / p.world->sub, p.want[p.lost][p.second * 3], p.want[p.lost][p.second * 3 + 1], p.want[p.lost][p.second * 3 + 2], p.second});
                 p.same = std::abs(p.lost - p.lostBefore) < 4 ? p.same + 1 : 0, p.lostBefore = p.lost;
             }
             p.back = p.died || (p.look && p.lost + 2 > static_cast<int>(p.route.size())) ? static_cast<int>(g.tps) : 0;
@@ -1917,7 +1920,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         autoStats.planTicks = p.ticks + p.solver->ticks();
         autoStats.ahead = std::min(100.f, p.solver->reached() / p.world->end * 100);
         double const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - p.asked).count();
-        int const lasted = p.from + p.solver->lasted();
+        int const sub = p.world->sub, lasted = p.from + p.solver->lasted() * sub;
         if (lasted > p.lasted) p.lasted = lasted, p.reach = p.solver->reached(), p.grew = std::chrono::steady_clock::now();
         bool const nearer = lasted > p.flown + g.tps / 3; // worth a look at how it really is there
         // a plan that is far ahead of what was really flown is probably wrong somewhere, so rather look at that first
@@ -1932,19 +1935,20 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             return;
         }
         p.solver->stop();
-        auto const& way = p.solver->route();
+        auto const way = p.solver->inputs();
         // does the jump exist at this rate? asked when going back did not help, or right away in a level that needed more before
-        if (result != sim::Solver::Solved && g.autoTps && g.tps < kGapTps && (p.raised || p.cycles > 0 || (!p.afresh && !p.closed && p.back > 0 && (p.from == 0 || p.back >= 4 * g.tps))) && lasted > p.measured) {
+        if (result != sim::Solver::Solved && g.autoTps && g.tps < kMaxTps && (p.raised || p.cycles > 0 || (!p.afresh && !p.closed && p.back > 0 && (p.from == 0 || p.back >= 4 * g.tps))) && lasted > p.measured) {
             p.measured = lasted + static_cast<int>(g.tps / 4);
-            auto s = std::prev(p.real.upper_bound(p.from))->second; // from 3 s before the wall to 3 s behind it
-            s.dead = false;
-            for (int t = 0; t < static_cast<int>(way.size()) && p.from + t < lasted - static_cast<int>(3 * g.tps); t++) sim::Sim(*p.world, s).tick(way[t]);
+            auto s = std::prev(p.real.upper_bound(p.from))->second, close = s; // from 3 s before the wall to 3 s behind it
+            s.dead = close.dead = false;
+            auto before = [&](sim::State& s, double seconds) { for (int t = 0; t < static_cast<int>(way.size()) && (t % sub || p.from + t < lasted - seconds * g.tps); t++) sim::Sim(*p.world, s).tick(way[t]); };
+            before(s, 3), before(close, 1);
             sim::Solver::Options o;
             o.threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, 24);
             o.many = true;
             o.onThread = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
             p.probe = std::make_unique<Probe>();
-            p.probe->thread = std::thread([world = p.world, s, until = lasted + static_cast<int>(3 * g.tps), tps = g.tps, o, &probe = *p.probe] { probe.rate = sim::leastTps(*world, s, until, tps, kGapTps, o, probe.stop); });
+            p.probe->thread = std::thread([world = p.world, s, close, until = static_cast<int>((lasted + 3 * g.tps) / sub), past = static_cast<int>((lasted + .5 * g.tps) / sub), tps = g.tps, o, &probe = *p.probe] { probe.rate = sim::leastTps(*world, s, until, tps, kMaxTps, o, probe.stop, &close, past); });
             return;
         }
         p.ticks += p.solver->ticks();
@@ -1980,7 +1984,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
         else if (result != sim::Solver::Solved && p.from > 0 && !(p.back > 4 * g.tps && pilotNext(p.solver->reached()))) { // it was too late there
             if (p.from == p.lost && !p.explained && p.lost < static_cast<int>(p.want.size())) // and the sim would run right into it again
-                p.mines.push_back({p.lost, p.want[p.lost][p.second * 3], p.want[p.lost][p.second * 3 + 1], p.want[p.lost][p.second * 3 + 2], p.second});
+                p.mines.push_back({p.lost / p.world->sub, p.want[p.lost][p.second * 3], p.want[p.lost][p.second * 3 + 1], p.want[p.lost][p.second * 3 + 2], p.second});
             p.walls.insert(p.lost);
             if (p.back == static_cast<int>(2 * g.tps) && p.lost > p.afreshAt + 2 * g.tps) p.afresh = true, p.afreshAt = p.back = p.lost;
             else if (p.back == static_cast<int>(16 * g.tps) && p.lost > p.closedAt + 2 * g.tps) p.closedAt = p.lost, p.closings = 0, pilotClose();
@@ -2000,7 +2004,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.beyond = result == sim::Solver::Solved ? static_cast<int>(g.tps / 2) : 0;
         p.route.resize(p.from);
         p.route.insert(p.route.end(), way.begin(), way.end());
-        p.plan = p.route; // also half of a way, the next search goes on from its end
+        p.plan.resize(p.from / sub);
+        p.plan.insert(p.plan.end(), p.solver->route().begin(), p.solver->route().end()); // also half of a way, the next search goes on from its end
         // where that ends up
         p.want.resize(p.from);
         a.gold.clear();
@@ -2071,7 +2076,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (static auto const file = Mod::get()->getLaunchArgument("tape"); file) return tapeRun(pl, *file);
         if (static bool const old = Mod::get()->getLaunchFlag("old"); old) a.pilot.phase = Pilot::Off;
 #endif
-        if (a.shortenOnly || g.legacy || g.tps > 1000) a.pilot.phase = Pilot::Off; // only knows 2.2 physics, and recordings have every tick
+        if (a.shortenOnly || g.legacy) a.pilot.phase = Pilot::Off; // only knows 2.2 physics
         if (a.pilot.phase != Pilot::Off) {
             pilotFrame(pl, end);
             if (g.mode == Mode::Auto && g.autoCamera) drawView(pl);

@@ -271,16 +271,18 @@ int main(int argc, char** argv) {
     if (argc > 2 && std::string(argv[2]) == "drift") return drift(w, real), 0;
     if (argc > 4 && std::string(argv[2]) == "show") { for (int t = std::atoi(argv[3]); t <= std::atoi(argv[4]) && t < (int)real.size(); t++) { auto& f = w.frames[t]; std::printf("%d", t), show("", real[t]); for (int i = 0; i < 1 + real[t].dual; i++) if (real[t].p[i].rings[0]) { std::printf("     rings%d", i); for (auto r : real[t].p[i].rings) if (r) std::printf(" %u", r); std::printf(" now %d\n", real[t].p[i].ringsNow); } std::printf("     frame x %.2f lo %.2f hi %.2f zoom %.3f offset %.2f zooming %d gravity %.2f | middle %.2f height %.2f last %.2f\n", f.x, f.lo, f.hi, f.zoom, f.offsetY, f.zooming, f.gravity, real[t].middle, real[t].height, real[t].lastHi); } return 0; }
     if (argc > 3 && std::string(argv[2]) == "bench") return bench(std::move(w), real, argc, argv);
-    if (argc > 6 && std::string(argv[2]) == "rates") { // <from tick> <until> <lowest> <step> [highest]: is there a way at each rate (tape at 240), then what leastTps() says
+    if (argc > 6 && std::string(argv[2]) == "rates") { // <from tick> <until> <lowest> <step> [highest]: is there a way at each rate (tape at 240), then what leastTps() says. Y=<height of player 1>
         int const from = std::atoi(argv[3]), until = std::atoi(argv[4]);
         State s = real.at(from);
         s.dead = false, s.frame = s.frame2 = from;
+        if (auto y = std::getenv("Y")) s.p[0].y = std::atof(y);
         std::atomic<bool> const stop = false;
         Solver::Options o;
         o.threads = 6, o.many = true;
-        for (int rate = std::atoi(argv[5]); rate <= (argc > 7 ? std::atoi(argv[7]) : 960); rate += std::atoi(argv[6])) std::printf("%d%s ", rate, fits(w, s, until, 240, rate, o, 2.5e6 * rate / 240, stop) ? "+" : "-"), std::fflush(stdout);
+        for (int rate = std::atoi(argv[5]); rate <= (argc > 7 ? std::atoi(argv[7]) : 960); rate += std::atoi(argv[6])) std::printf("%d%s ", rate, fits(w, s, until, 240, rate, o, rate > 1000 ? 6e7 : 2.5e6 * rate / 240, stop) ? "+" : "-"), std::fflush(stdout);
         auto const t0 = std::chrono::steady_clock::now();
-        double const least = leastTps(w, s, until, 240, 960, o, stop);
+        std::printf("\ngaps say %.0f", rateOfGaps(w, s, until));
+        double const least = leastTps(w, s, until, 240, 1e6, o, stop, &s, until);
         std::printf("\nlowest %.0f, found in %.1f s\n", least, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         return 0;
     }

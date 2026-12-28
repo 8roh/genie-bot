@@ -134,6 +134,10 @@ struct Serial { // of each its own, copies too
     static uint64_t next() { static std::atomic<uint64_t> last{0}; return ++last; }
 };
 
+// ticks per frame, see World::sub. the search decides once per frame.
+// shortcut: up to 480 times a second then, more leaves too few ways side by side to find a gap. use more when a level needs finer timing besides its gaps
+inline int subOf(double tps) { return tps > 1000 ? static_cast<int>(std::ceil(tps / 480)) : 1; }
+
 struct World {
     Serial serial;
     std::vector<Object> objects;
@@ -186,6 +190,7 @@ struct World {
     std::vector<Shut> shuts;    // p1 isnt allowed here at that tick, the lane ends at a wall
     std::vector<Rect> spots;    // triggers the recording hit on purpose. a route has to hit them too or nothing matches
     int first = 0;              // tick of the first frame
+    int sub = 1;                // at very high rates a frame is this many ticks long, one for each would be gigabytes. `dt` is that of a tick
     float sectionX = 100, sectionY = 100, ceiling = 1e9f, end = 1e9f;
     bool fixGravity = false, circles = false, noSqueeze = false, unlinked = false, legacyRobot = false, impulseFix = false, two = false /* players */, turnSync = false;
     bool empty(float x, float side, float y0, float y1) const {
@@ -234,6 +239,8 @@ struct State {
     float lag = 0;              // how far off the height followers are from the recording
     int frame = 0, frame2 = 0;  // in World::frames and World::second
     int place = 0, place2 = 0;  // or in World::places, counted from 1
+    int part = 0;               // ticks since the start of the frame, see World::sub
+    uint8_t aimed = 0;          // who flies at the height of a gap now, see Solver::drive()
     uint8_t world = 0;          // which recording, see World::as
     uint32_t events = 0;        // what happened that matters to both players and when. same number = they fit together
     uint8_t hold = 0;           // bit 0: button, bit 1: that of the second player, only in levels for two
@@ -1671,16 +1678,17 @@ public:
 
     // `only` = just that player with the button in its place in `hold`. fine as long as nothing is `shared`
     void tick(uint8_t hold, int only = -1) {
+        auto was = [&](float now, float last) { return w.sub == 1 ? last : now - (now - last) / w.sub; }; // one tick ago, not one frame
         if (only < 1 && !w.frames.empty()) { // alone, the second player only knows the recorded first one
             auto& now = w.frames[s.frame];
             auto& last = w.frames[std::max(0, s.frame - 1)];
-            off[0].x = s.p[0].x - now.x, off[0].lastX = s.p[0].lastX - last.x, off[0].lastY = s.lag;
+            off[0].x = s.p[0].x - now.x, off[0].lastX = s.p[0].lastX - was(now.x, last.x), off[0].lastY = s.lag;
             off[0].y = s.lag = now.follow ? s.lag + now.chase * (s.p[0].y - now.y - s.lag) : 0;
         }
         if (only && s.dual && !w.second.empty()) {
             auto& now = w.second[s.frame2];
             auto& last = w.second[std::max(0, s.frame2 - 1)];
-            off[1] = {s.p[1].x - now.x, s.p[1].y - now.y, s.p[1].lastX - last.x, s.p[1].lastY - last.y};
+            off[1] = {s.p[1].x - now.x, s.p[1].y - now.y, s.p[1].lastX - was(now.x, last.x), s.p[1].lastY - was(now.y, last.y)};
         }
         look(std::max(0, only));
         float const dt = f->dt;
@@ -1704,7 +1712,7 @@ public:
         if (s.dead) return;
         if (only < 1) rotate(s.p[0], dt);
         if (s.dual && only) rotate(s.p[1], dt);
-        if (!w.frames.empty()) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) if (int const to = (i && !w.second.empty() ? w.second[s.frame2] : w.frames[s.frame]).jump[i]) {
+        if (!w.frames.empty() && !s.part) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) if (int const to = (i && !w.second.empty() ? w.second[s.frame2] : w.frames[s.frame]).jump[i]) {
             Object by;
             by.type = TeleportOrb, by.more = to - 1;
             teleport(s.p[i], by);
@@ -1720,6 +1728,8 @@ public:
             if (s.p[i].mode == Ball) respin(s.p[i]);
         }
         s.done = s.p[0].x >= w.end;
+        if (++s.part < w.sub) return;
+        s.part = 0;
         if (only < 1) follow(w, w.frames, s.frame, s.place, s.p[0].x);
         if (only < 1 && !all.others.empty()) choose();
         if (auto& now = all.as(s.world); only && s.dual && !now.second.empty()) follow(now, now.second, s.frame2, s.place2, s.p[1].x);
