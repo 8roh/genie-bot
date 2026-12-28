@@ -26,7 +26,7 @@ static World load(char const* path, std::vector<State>& real) {
     get(in, rest);
     w.sectionX = rest[0], w.sectionY = rest[1], w.ceiling = rest[2], w.end = rest[3];
     w.fixGravity = rest[4], w.circles = rest[5], w.noSqueeze = rest[6], w.unlinked = rest[7], w.legacyRobot = rest[8], w.impulseFix = rest[9], w.two = rest[10], w.turnSync = rest[11], w.columns = rest[12];
-    get(in, w.gates);
+    get(in, w.gates), get(in, w.ends);
     if (auto must = std::getenv("MUST")) for (; *must; must++) w.gates.at(*must - '0').must = true;
     get(in, real);
     return w;
@@ -316,7 +316,7 @@ int main(int argc, char** argv) {
         std::map<std::pair<int, int>, int> clicks;
         for (int t, down, two; std::fscanf(in, " m %d %d %d", &t, &down, &two) == 3;) clicks[{t, two}]++;
         std::fclose(in);
-        for (auto [at, count] : clicks) if (count > 1 && at.first + 1 < static_cast<int>(holds.size())) holds[at.first + 1] |= ((count / 2 & 1) * Sim::kAgain | (count / 2 > 1) * Sim::kTwice) << at.second;
+        for (auto [at, count] : clicks) if (count > 1 && at.first + 1 < static_cast<int>(holds.size())) holds[at.first + 1] |= ((count / 2 & 1) * Sim::kAgain | (count / 4 & 1) * Sim::kTwice | (count / 8 & 1) * Sim::kFour) << at.second;
     }
     int const print = argc > 2 ? std::atoi(argv[2]) : 12, n = static_cast<int>(real.size()) - 1;
     std::map<std::string, std::pair<int, int>> kinds;

@@ -309,7 +309,7 @@ static void writeTape(std::string const& path) {
     for (auto& c : w.heights) put(c);
     std::array<float, 13> const rest{w.sectionX, w.sectionY, w.ceiling, w.end, static_cast<float>(w.fixGravity), static_cast<float>(w.circles), static_cast<float>(w.noSqueeze), static_cast<float>(w.unlinked), static_cast<float>(w.legacyRobot), static_cast<float>(w.impulseFix), static_cast<float>(w.two), static_cast<float>(w.turnSync), static_cast<float>(w.columns)};
     put(rest);
-    put(w.gates);
+    put(w.gates), put(w.ends);
     put(a.checkStates);
 }
 #endif
@@ -1779,19 +1779,36 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.phase = Pilot::Think;
     }
 
+    // where these inputs should end up
+    void pilotWant(std::vector<uint8_t> const& way) {
+        auto& p = a.pilot;
+        p.want.resize(p.from);
+        sim::State s = std::prev(p.real.upper_bound(p.from))->second;
+        s.dead = false;
+        for (auto hold : way) {
+            p.want.push_back({s.p[0].x, s.p[0].y, static_cast<float>(s.p[0].vy), s.p[1].x, s.p[1].y, static_cast<float>(s.p[1].vy)});
+            sim::Sim(*p.world, s).tick(hold);
+        }
+        if (p.want.size() >= p.best.size()) p.best = p.want;
+    }
+
     // starts over with the rate that the wall needs, 0 = guess one
     void pilotRate(double least) {
         auto& p = a.pilot;
         bool const measured = least > g.tps;
-        double const before = std::exchange(g.tps, measured ? least : std::min(kGapTps, g.tps * 2));
+        double const before = std::exchange(g.tps, measured ? least : kGapTps /* everything below was measured */);
         int const at = static_cast<int>(p.solver->reached() / m_levelLength * 100);
         g.macro.tps = g.tps;
         g.tpsReason = measured ? fmt::format("{:.0f}: the lowest that fits a click into the gap at {} %, {:.0f} was too slow", g.tps, at, before) : fmt::format("{:.0f}: stuck at {} % with {:.0f}", g.tps, at, before);
         log::info("pilot: {} TPS now, {}, stuck at x {:.0f}", g.tps, measured ? "measured" : "guessed", p.solver->reached());
+        pilotWant(p.solver->inputs());
+        decltype(p.best) best(static_cast<size_t>(p.best.size() * g.tps / before)); // the way there still shows where to go
+        for (size_t t = 0; t < best.size(); t++) best[t] = p.best[std::min(p.best.size() - 1, static_cast<size_t>(t * before / g.tps))];
         long long const ticks = p.ticks;
         p = {};
         p.ticks = ticks;
         p.raised = true;
+        p.best = std::move(best);
         a.tape = {};
         autoStats.best = 0;
     }
@@ -2033,15 +2050,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.plan.resize(p.from / sub);
         p.plan.insert(p.plan.end(), p.solver->route().begin(), p.solver->route().end()); // also half of a way, the next search goes on from its end
         // where that ends up
-        p.want.resize(p.from);
+        pilotWant(way);
         a.gold.clear();
-        sim::State s = std::prev(p.real.upper_bound(p.from))->second;
-        s.dead = false;
-        for (auto hold : way) {
-            p.want.push_back({s.p[0].x, s.p[0].y, static_cast<float>(s.p[0].vy), s.p[1].x, s.p[1].y, static_cast<float>(s.p[1].vy)});
-            sim::Sim(*p.world, s).tick(hold);
-        }
-        if (p.want.size() >= p.best.size()) p.best = p.want;
         if (result != sim::Solver::Solved && !look) // up to where the switched trigger is
             while (!p.want.empty() && p.want.back()[0] > p.cut) p.want.pop_back(), p.route.pop_back();
         p.solver.reset();

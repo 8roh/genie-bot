@@ -250,6 +250,45 @@ static void rules() {
     };
     CHECK(speed(1) < 0 && speed(1 | sim::Sim::kAgain) < 0 && speed(1 | sim::Sim::kTwice) > 0);
 
+    // four of them: five clicks
+    w.objects.resize(5), w.nearby = {1, 2, 3, 4}, w.ids = {1, 2, 3, 4}, w.rects.assign(4, w.objects[1].box);
+    for (int i : {3, 4}) w.objects[i] = w.objects[1], w.objects[i].id = i;
+    w.frames[0] = w.frames[1] = {.others = 4, .x = 100};
+    {
+        sim::State ufo;
+        ufo.p[0].mode = sim::Ufo, ufo.p[0].x = 100, ufo.p[0].y = 250, ufo.p[0].released = true;
+        sim::Sim(w, ufo).tick(0);
+        auto less = ufo;
+        sim::Sim(w, less).tick(1 | sim::Sim::kAgain | sim::Sim::kTwice);
+        sim::Sim(w, ufo).tick(1 | sim::Sim::kFour);
+        CHECK(less.p[0].vy < 0 && ufo.p[0].vy > 0);
+        auto many = w; // out of eight it cannot jump with eight clicks
+        many.objects.resize(9), many.nearby = many.ids = {1, 2, 3, 4, 5, 6, 7, 8}, many.rects.assign(8, w.objects[1].box);
+        for (int i = 5; i < 9; i++) many.objects[i] = w.objects[1], many.objects[i].id = i;
+        many.frames[0] = many.frames[1] = {.others = 8, .x = 100};
+        sim::State stuck;
+        stuck.p[0].mode = sim::Ufo, stuck.p[0].x = 100, stuck.p[0].y = 250, stuck.p[0].released = true;
+        sim::Sim(many, stuck).tick(0);
+        sim::Sim(many, stuck).tick(1 | sim::Sim::kAgain | sim::Sim::kTwice | sim::Sim::kFour);
+        CHECK(stuck.p[0].vy < 0);
+        ufo.used[19] = 12345; // what was used before is still known after that many clicks
+        for (int i = 0; i < 10; i++) sim::Sim(w, ufo).tick(0), sim::Sim(w, ufo).tick(1 | sim::Sim::kFour);
+        CHECK(std::find(ufo.used.begin(), ufo.used.end(), 12345u) != ufo.used.end());
+    }
+
+    // 700 pads on the same spot: each one is remembered until the player is past it, and only then its place is free again
+    {
+        std::vector<float> ends;
+        for (int i = 0; i < 3000; i++) ends.push_back(1000 + i * .1f);
+        sim::Been been;
+        been.move(ends, 1000);
+        for (uint32_t i = 0; i < 700; i++) been.set(i);
+        been.move(ends, 1030); // the first 100 are behind
+        CHECK(!been.has(50) && been.has(150) && been.has(699) && !been.has(700) && !been.has(1024 + 50));
+        been.set(1024 + 50);
+        CHECK(been.has(1024 + 50) && !been.has(50));
+    }
+
     // a spider that jumps by a click hits the moving block that was over it a tick ago
     sim::World lane;
     lane.objects.resize(2);

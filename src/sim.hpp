@@ -106,6 +106,7 @@ struct Object { // as it is at some moment
     Rect box;
     float x = 0, y = 0, lastX = 0, lastY = 0, radius = 0, angle = 0, lastAngle = 0;
     int32_t turned = -1, more = -1;
+    uint32_t rank = 0; // see World::ends, counted from 1, 0 = not one of them
     bool is(Flag f) const { return flags & f; }
     bool operator==(Object const&) const = default;
     bool top() const { return slope < 7 && (0x6a >> slope & 1); } // the slanted side looks down
@@ -189,6 +190,7 @@ struct World {
     struct Shut { int frame; float y; };
     std::vector<Shut> shuts;    // p1 isnt allowed here at that tick, the lane ends at a wall
     std::vector<Rect> spots;    // triggers the recording hit on purpose. a route has to hit them too or nothing matches
+    std::vector<float> ends;    // the right sides of pads and gravity portals that stay where they are and work once, sorted. the same in all recordings
     int first = 0;              // tick of the first frame
     int sub = 1;                // at very high rates a frame is this many ticks long, one for each would be gigabytes. `dt` is that of a tick
     float sectionX = 100, sectionY = 100, ceiling = 1e9f, end = 1e9f;
@@ -226,15 +228,31 @@ struct Player {
     double owed = 0, owedNow = 0; // distance to make up for after turning around, and in this tick
     float snapX = 0, snapY = 0, pushY = 0;
     uint32_t snapped = 0, standing = 0, slopeOn = 0, slope2 = 0, maybeSlope = 0, slopeId = 0, lastTop = 0, lastBottom = 0;
-    std::array<uint32_t, 5> rings{}; // orbs that it touched in the last two ticks, oldest first
+    std::array<uint32_t, 8> rings{}; // orbs that it touched in the last two ticks, oldest first. shortcut: one per click that fits into a tick, see extra(). jumping out of 8 on one spot needs another bit
     uint8_t ringsNow = 0;            // which of them in the last one
     bool flies() const { return mode == Ship || mode == Ufo || mode == Wave || mode == Swing; }
     float side() const { return (mode == Wave ? 10.f : mode == Spider ? 27.f : 30.f) * (mini ? .6f : 1.f); }
     int sign() const { return down ? -1 : 1; }
 };
 
+// Which of World::ends a player has used, a bit each. Levels stack hundreds of them, State::used forgets those after 20.
+// shortcut: 1024 around the player, more on the same spot count as used too early. use a bigger window when a level has that
+struct Been {
+    std::array<uint64_t, 16> bits{};
+    uint32_t from = 0; // those before it are behind the player
+    static constexpr uint32_t kMany = 16 * 64;
+    uint64_t bit(uint32_t rank) const { return 1ull << rank % 64; }
+    bool has(uint32_t rank) const { return rank >= from && bits[rank % kMany / 64] & bit(rank); }
+    void set(uint32_t rank) { if (rank >= from) bits[rank % kMany / 64] |= bit(rank); }
+    void move(std::vector<float> const& ends, float x) {
+        while (from < ends.size() && ends[from] < x - 20) bits[from % kMany / 64] &= ~bit(from), from++;
+        while (from > 0 && ends[from - 1] >= x - 20) from--;
+    }
+};
+
 struct State {
     Player p[2];
+    std::array<Been, 2> been{};
     double time = 0;
     float lag = 0;              // how far off the height followers are from the recording
     int frame = 0, frame2 = 0;  // in World::frames and World::second
@@ -397,7 +415,8 @@ class Sim {
     // portals and pads only work once per player
     uint32_t key(Object const& o) const { return o.id | (cur && o.type != Breakable && o.type != Modifier ? 1u << 30 : 0); }
     bool wasUsed(uint32_t id) const { return std::find(s.used.begin(), s.used.end(), id) != s.used.end(); }
-    void use(Object const& o) { if (!o.is(Again)) remember(key(o), o); }
+    bool wasUsed(Object const& o) const { return o.rank ? s.been[cur].has(o.rank - 1) : wasUsed(key(o)); }
+    void use(Object const& o) { if (o.rank) s.been[cur].set(o.rank - 1); else if (!o.is(Again)) remember(key(o), o); }
     // needs both players clicks to know
     bool opened(Object const& o) {
         if (!o.gate) return false;
@@ -411,13 +430,14 @@ class Sim {
     }
     void concernsBoth(Object const& o) { shared = true, s.events = (s.events ^ o.id ^ static_cast<uint32_t>(s.frame) << 12) * 0x9E3779B1u; }
     void remember(uint32_t id, Object const& o) {
+        if (auto const free = std::find(s.used.begin(), s.used.end(), 0u); free != s.used.end()) s.usedAt = static_cast<uint8_t>(free - s.used.begin()); // many clicks at once would push out what still counts
         s.used[s.usedAt] = id;
         s.usedTo[s.usedAt] = o.box.x1;
         s.usedAt = static_cast<uint8_t>((s.usedAt + 1) % s.used.size());
     }
     // only works again after you left it
     bool enters(Object const& o) {
-        if (!o.is(Again)) return !wasUsed(key(o));
+        if (!o.is(Again)) return !wasUsed(o);
         uint32_t const id = key(o);
         bool const inside = std::find(s.kept.begin(), s.kept.end(), id) != s.kept.end();
         if (nKept < static_cast<int>(s.keptNow.size())) s.keptNow[nKept++] = id;
@@ -524,6 +544,7 @@ class Sim {
         if (!p.dashing) return;
         p.dashing = false;
         if (p.mode == Ball) spinBall(p);
+        else if (p.mode == Cube) p.angle = 0;
     }
     void startDash(Player& p, Object const& o) {
         if (p.dashing) return;
@@ -1463,7 +1484,7 @@ class Sim {
             if (resized) if (auto& o = object(i); section != (o.col << 16 | (o.row & 0xffff))) resized = false, p.wide = p.side(), me = rect(p); // the old size counts for the rest of the section
             if (!touches(i)) continue;
             auto& o = object(i);
-            if (!reachable(o) || (!o.is(Again) && o.type != Slope && o.type != Special && wasUsed(key(o)))) continue;
+            if (!reachable(o) || (!o.is(Again) && o.type != Slope && o.type != Special && wasUsed(o))) continue;
             if (o.radius > 0 && !inCircle(p, o)) continue;
             if (!turnedHit(p, o)) continue;
             section = o.col << 16 | (o.row & 0xffff);
@@ -1593,7 +1614,7 @@ class Sim {
         }
         clicking = true;
         auto const touching = p.rings;
-        std::array<Object const*, 5> on{};
+        std::array<Object const*, std::tuple_size_v<decltype(p.rings)>> on{};
         for (size_t k = 0; k < touching.size(); k++) if ((on[k] = find(touching[k])) || (on[k] = gone(touching[k]))) if (on[k]->is(Claims)) { ring(p, *on[k]); p.held = clicking = false; return; }
         for (bool custom : {true, false}) for (auto o : on) if (o && (o->type == CustomOrb) == custom) ring(p, *o);
         clicking = false;
@@ -1657,11 +1678,11 @@ public:
 
     // goes on top of p1s button (shifted by one for p2): two more changes inside of the same tick. first click uses up the orb,
     // the next one takes another orb or jumps. press + release = flips gravity without the dash
-    static constexpr uint8_t kAgain = 4, kTwice = 16; // twice: four more changes, both: six
-    static int extra(uint8_t hold, int i) { return (hold >> i & kAgain) / kAgain + (hold >> i & kTwice) / kTwice * 2; } // how many more times player `i` presses it
+    static constexpr uint8_t kAgain = 4, kTwice = 16, kFour = 64; // twice: four more changes, four: eight, together they add up
+    static int extra(uint8_t hold, int i) { return (hold >> i & kAgain) / kAgain + (hold >> i & kTwice) / kTwice * 2 + (hold >> i & kFour) / kFour * 4; } // how many more times player `i` presses it
     // how often that makes sense: once for each orb, so two that are stacked and the jump after them fit in one tick.
     // robot hops super low if you let go right away
-    static int canAgain(Player const& p) { return std::max<int>(std::min<int>(3, static_cast<int>(p.rings.size() - std::count(p.rings.begin(), p.rings.end(), 0u))), p.mode == Robot && p.ground); }
+    static int canAgain(Player const& p) { return std::max<int>(static_cast<int>(p.rings.size() - std::count(p.rings.begin(), p.rings.end(), 0u)), p.mode == Robot && p.ground); }
 
     // who cant click right now
     uint8_t locked() const {
@@ -1672,7 +1693,7 @@ public:
     uint8_t allowed(uint8_t hold) const {
         uint8_t const off = locked();
         if (!w.two) return off == 3 || (off & 1 && !s.dual) ? 0 : hold;
-        for (int i : {0, 1}) if (off >> i & 1) hold &= ~((1 | kAgain | kTwice) << i);
+        for (int i : {0, 1}) if (off >> i & 1) hold &= ~((1 | kAgain | kTwice | kFour) << i);
         return hold;
     }
 
@@ -1693,6 +1714,7 @@ public:
         look(std::max(0, only));
         float const dt = f->dt;
         s.time += static_cast<double>(dt) / 60;
+        if (!w.ends.empty()) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) s.been[i].move(w.ends, s.p[i].x);
         nKept = 0;
         s.keptNow = {};
         nextSpeed = 0;

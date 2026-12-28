@@ -36,6 +36,7 @@ inline uint64_t keyOf(World const& w, State const& s, float fine, int only = -1)
     for (size_t g = 0; g < w.gates.size(); g++) if (w.gates[g].must) h = mix(h, only == 0 ? s.clicks[0][g] : only == 1 ? s.clicks[1][g] : s.clicks[0][g] + s.clicks[1][g]);
     uint64_t used = 0;
     for (size_t i = 0; i < s.used.size(); i++) if (s.used[i] && s.usedTo[i] + 20 > s.p[std::max(0, only)].x && (only < 0 || (s.used[i] >> 30 & 1) == static_cast<uint32_t>(only))) used += mix(7, s.used[i]);
+    if (!w.ends.empty()) for (uint32_t i = 0; i < 1u + s.dual; i++) if (only < 0 || only == static_cast<int>(i)) for (uint32_t k = 0; k < s.been[i].bits.size(); k++) if (s.been[i].bits[k]) used += mix(i << 8 | k, s.been[i].bits[k]);
     return mix(h, used);
 }
 
@@ -94,7 +95,7 @@ public:
         for (int t = 0; t < w->sub && !s.dead && !s.done; t++) {
             uint8_t hold = 0;
             for (int k = 0; k < 2; k++) if (!(way >> k & kAim)) hold |= way & (t ? 1 : 1 | Sim::kAgain | Sim::kTwice) << k;
-            for (int k = 0; k < 1 + both; k++) if (way >> k & kAim && (only < 0 || only == k)) hold = steer(s, k, goal[k], hold, only, d.ticks);
+            for (int k = 0; k < 1 + both; k++) if (way >> k & kAim && (only < 0 || only == k)) hold = steer(s, k, goal[k], hold, both ? k : only, d.ticks); // alone, what kills the other one says nothing
             Sim sim(*w, s);
             hold = sim.allowed(hold);
             sim.tick(hold, only);
@@ -115,14 +116,14 @@ public:
     // the middle of the gaps ahead: the four nearest, and the four tightest a bit further on, those have to be aimed at early
     Goals goals(Player const& p) const {
         Goals g;
-        if (!p.flies()) return g;
+        if (!p.flies() && p.mode != Cube) return g;
         int const at = static_cast<int>((p.x - 6) / kColumn), dir = p.left ? -1 : 1;
         for (auto [first, last] : {std::pair{0, 8}, {9, 40}}) {
             std::array<float, 4> worse;
             size_t const from = g.n;
             for (int i = first; i <= last; i++) if (int const c = at + i * dir; c >= 0 && c < static_cast<int>(gaps.size())) for (auto& gap : gaps[c]) {
                 float const y = gap.middle(p), away = std::abs(y - p.y), room = gap.room(p), by = first ? room : away;
-                if (room <= 0 || away > 12 + i * kColumn * 2.2f || std::any_of(g.y.begin(), g.y.begin() + g.n, [&](float o) { return std::abs(o - y) < .004f; })) continue;
+                if (room <= 0 || !gap.steered(p) || away > 12 + i * kColumn * 2.2f || std::any_of(g.y.begin(), g.y.begin() + g.n, [&](float o) { return std::abs(o - y) < .004f; })) continue;
                 size_t k = g.n < from + 4 ? g.n++ - from : worse[3] > by ? 3 : 4;
                 if (k > 3) continue;
                 for (; k > 0 && worse[k - 1] > by; k--) worse[k] = worse[k - 1], g.y[from + k] = g.y[from + k - 1];
@@ -134,11 +135,12 @@ public:
     // `hold` with the buttons that bring player `k` closer to that height
     uint8_t steer(State const& s, int k, float y, uint8_t hold, int only, int& ticks) const {
         auto& p = s.p[k];
-        int const again = Sim::canAgain(p);
+        int const again = std::min(7, Sim::canAgain(p));
         if (p.mode == Wave && !again) return hold | ((y > p.y) != p.down) << k;
         uint8_t best = hold;
         float least = 1e9f;
-        for (int way : {0, 1, 4, 5}) if (way < 4 || again) {
+        for (int n : {0, 1, again}) for (int down : {0, 1}) if (n <= again) { // all of them: takes every orb and then jumps
+            int const way = down | (n & 1) * Sim::kAgain | (n >> 1 & 1) * Sim::kTwice | (n >> 2) * Sim::kFour;
             State x = s;
             Sim sim(*w, x);
             auto const now = static_cast<uint8_t>(hold | way << k);
@@ -146,8 +148,8 @@ public:
             ticks++;
             if (x.dead) continue;
             auto& q = x.p[k];
-            float const ahead = p.mode == Wave ? 0 : 3 / w->frames[0].dt; // the others cant stop at once
-            float const off = std::abs(q.y + (q.y - p.y) * ahead - y) + (q.dashing && std::abs(q.dashY) > .05 ? 5.f : 0.f) + (way > 3 ? 1e-5f : 0.f);
+            float const ahead = p.mode == Wave || p.mode == Cube || (p.mode == Ufo && again) ? 0 : 3 / w->frames[0].dt; // the others cant stop at once
+            float const off = std::abs(q.y + (q.y - p.y) * ahead - y) + (q.dashing && std::abs(q.dashY) > .05 ? 5.f : 0.f) + n * 1e-5f;
             if (off < least) least = off, best = now;
         }
         return best;
@@ -155,7 +157,12 @@ public:
     struct Gap {
         float lo, hi;
         bool deadly[2]; // a spike counts with all of the hitbox, a block only with the core
-        float side(Player const& p, int i) const { return deadly[i] || p.mode != Wave ? p.side() * .5f : 1.5f; }
+        float side(Player const& p, int i) const {
+            if (!deadly[i] && p.mode == Cube && (i == 0) == p.down) return 4.5f; // its head
+            return deadly[i] || p.mode != Wave ? p.side() * .5f : 1.5f;
+        }
+        // a cube only needs it where it cant even stand upright: pads throw it at the ceiling and orbs back down, hundreds of times a second
+        bool steered(Player const& p) const { return p.flies() || (p.mode == Cube && !deadly[0] && !deadly[1] && hi - lo < p.side()); }
         float middle(Player const& p) const { return (lo + side(p, 0) + hi - side(p, 1)) * .5f; }
         float room(Player const& p) const { return hi - side(p, 1) - lo - side(p, 0); }
     };
@@ -269,7 +276,7 @@ private:
         for (int t = 0; t < length && !stopping && !together; t++) {
             l.next.clear();
             size_t ways = 0;
-            auto can = [&](State const& s, int i) { return s.dual || !i ? std::min(o.many ? 3 : 1, Sim::canAgain(s.p[i])) : 0; };
+            auto can = [&](State const& s, int i) { return s.dual || !i ? std::min(!o.many ? 1 : w->sub > 1 ? 3 : 7, Sim::canAgain(s.p[i])) : 0; };
             for (auto& a : now) ways += 2 * (1 + std::max(can(a.s, 0), can(a.s, 1))) * (w->two && a.s.dual ? 2 * (1 + can(a.s, 1)) : 1);
             if (w->sub > 1) ways = now.size() * (w->two ? 128 : 16);
             size_t const slots = std::bit_ceil(ways * 2 + 16);
@@ -278,15 +285,15 @@ private:
                 bool const both = w->two && a.s.dual;
                 int const again[2] = {both ? can(a.s, 0) : std::max(can(a.s, 0), can(a.s, 1)), both ? can(a.s, 1) : 0};
                 size_t const aims[2] = {w->sub > 1 ? goals(a.s.p[0]).n : 0, w->sub > 1 && both ? goals(a.s.p[1]).n : 0};
-                for (int all = 0; all < (w->sub > 1 ? 256 : again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); all++) {
+                for (int all = 0; all < (w->sub > 1 || again[0] > 3 || again[1] > 3 ? 256 : again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); all++) {
                     auto const way = static_cast<uint8_t>(all);
                     if ((!both && way & 0b10101010) || (only == 0 && way & 0b10101010) || (only == 1 && way & 0b01010101)) continue;
                     bool can = true;
-                    for (int k : {0, 1}) can = can && (way >> k & kAim ? static_cast<size_t>((way >> k & 1) | (way >> k & 4) / 2 | (way >> k & 16) / 4) < aims[k] : Sim::extra(way, k) <= again[k]);
+                    for (int k : {0, 1}) can = can && (w->sub > 1 && way >> k & kAim ? static_cast<size_t>((way >> k & 1) | (way >> k & 4) / 2 | (way >> k & 16) / 4) < aims[k] : Sim::extra(way, k) <= std::min(3, again[k]) || Sim::extra(way, k) == again[k]); // one or two, or all of them and a jump
                     if (!can) continue;
                     auto& b = l.next.emplace_back(a);
                     b.s.dead = false;
-                    uint8_t const hold = way, asks = way & kAim * 3 ? static_cast<uint8_t>(way >> 6 | (way & kAim ? 0 : way & 0b010101) | (way & kAim * 2 ? 0 : way & 0b101010)) : way;
+                    uint8_t const hold = way, asks = w->sub > 1 && way & kAim * 3 ? static_cast<uint8_t>(way >> 6 | (way & kAim ? 0 : way & 0b010101) | (way & kAim * 2 ? 0 : way & 0b101010)) : way;
                     if (Sim(*w, b.s).allowed(asks) != asks) { l.next.pop_back(); continue; } // it does nothing, the same as another way
                     auto const did = advance(b.s, hold, only);
                     l.ticks += did.ticks;
@@ -294,7 +301,7 @@ private:
                     if (b.s.dead && did.sealed) closedAt[did.sealed - 1] = stepNow;
                     if (b.s.dead || blocked(a.s, b.s, only) || (t == length - 1 && lost(b.s, only))) { l.next.pop_back(); continue; }
                     b.bits |= static_cast<Bits>(hold) << kBits * t;
-                    b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += hold & kAim * 3 ? 2 : 2 * std::max(Sim::extra(hold, 0), Sim::extra(hold, 1));
+                    b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += w->sub > 1 && hold & kAim * 3 ? 2 : 2 * std::max(Sim::extra(hold, 0), Sim::extra(hold, 1));
                     b.key = mix(keyOf(*w, b.s, fine, only), opens(b.s, only));
                     size_t at = b.key & (slots - 1);
                     while (l.table[at] && l.next[l.table[at] - 1].key != b.key) at = (at + 1) & (slots - 1);
@@ -660,7 +667,7 @@ private:
             auto const &one = a[i].s, &two = b[j].s;
             auto& x = out.emplace_back(a[i]);
             x.from = a[i].from, x.from2 = b[j].from, x.bits = 0, x.clicks += b[j].clicks;
-            x.s.p[1] = two.p[1], x.s.frame2 = two.frame2, x.s.clicks[1] = two.clicks[1];
+            x.s.p[1] = two.p[1], x.s.been[1] = two.been[1], x.s.frame2 = two.frame2, x.s.clicks[1] = two.clicks[1];
             x.s.hold = (one.hold & 1) | (two.hold & 2), x.s.aimed = (one.aimed & 1) | (two.aimed & 2);
             // each one knows where it has been
             x.s.used.fill(0), x.s.kept.fill(0);
@@ -967,7 +974,7 @@ private:
 inline World resampled(World const& w, int from, int until, double ratio, int sub = 1) {
     World r;
     r.sub = sub;
-    r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.spots = w.spots;
+    r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.spots = w.spots, r.ends = w.ends;
     r.sectionX = w.sectionX, r.sectionY = w.sectionY, r.ceiling = w.ceiling, r.end = w.end;
     r.fixGravity = w.fixGravity, r.circles = w.circles, r.noSqueeze = w.noSqueeze, r.unlinked = w.unlinked, r.legacyRobot = w.legacyRobot;
     r.impulseFix = w.impulseFix, r.two = w.two, r.turnSync = w.turnSync;

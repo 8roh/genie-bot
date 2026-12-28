@@ -59,6 +59,7 @@ public:
         }
         findGates(gl);
         findSwitches(gl);
+        findOnce(gl);
         if (!wander) return;
         sim::Frame f;
         f.dt = 60 / static_cast<float>(g.tps);
@@ -220,6 +221,25 @@ public:
             known[orb->m_targetGroupID] = w.gates.size();
         }
     }
+    // see World::ends
+    void findOnce(GJBaseGameLayer* gl) {
+        static std::set<int> const still = {29, 30, 104, 105, 221, 717, 718, 743, 744, 899, 1006, 1007, 1049, 1268, 1520, 1612, 1613, 1616}; // triggers that move nothing
+        std::set<int> moved;
+        std::vector<std::pair<float, int>> once;
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (auto e = geode::cast::typeinfo_cast<EffectGameObject*>(o); e && o->m_isTrigger && !still.contains(o->m_objectID)) moved.insert(e->m_targetGroupID);
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) {
+            auto const type = o->m_objectType;
+            if (type != GameObjectType::YellowJumpPad && type != GameObjectType::PinkJumpPad && type != GameObjectType::GravityPad && type != GameObjectType::RedJumpPad && type != GameObjectType::InverseGravityPortal && type != GameObjectType::NormalGravityPortal) continue;
+            auto const e = geode::cast::typeinfo_cast<EffectGameObject*>(o);
+            if (!e || e->m_isMultiActivate || !touchable(o)) continue;
+            bool moves = false;
+            for (int i = 0; i < o->m_groupCount; i++) moves |= moved.contains((*o->m_groups)[i]);
+            if (!moves) once.emplace_back(o->getObjectRect().getMaxX(), o->m_uniqueID);
+        }
+        std::sort(once.begin(), once.end());
+        ranks.assign(known.size(), 0);
+        for (auto [end, id] : once) w.ends.push_back(end), ranks[id] = static_cast<uint32_t>(w.ends.size());
+    }
     struct Item { int id = 0; std::vector<EffectGameObject*> orbs; }; // counted by the game, or how many of these were used
     int counted(Item const& item) const {
         if (item.orbs.empty()) return std::clamp(layer->m_effectManager->countForItem(item.id), 0, 255);
@@ -295,6 +315,7 @@ public:
                     auto const& b = o->getObjectRect();
                     if (b.getMaxX() < x - 20 || b.getMinX() > x + 40) continue;
                     for (int k = 0; k < 2; k++) if (k ? e->m_activatedByPlayer2 : e->m_activatedByPlayer1) {
+                        if (auto const rank = ranks[o->m_uniqueID]) { s.been[k].move(w.ends, s.p[k].x), s.been[k].set(rank - 1); continue; }
                         s.used[s.usedAt] = o->m_uniqueID | (k && o->m_objectType != GameObjectType::Modifier ? 1u << 30 : 0);
                         s.usedTo[s.usedAt] = b.getMaxX();
                         s.usedAt = static_cast<uint8_t>((s.usedAt + 1) % s.used.size());
@@ -311,6 +332,7 @@ private:
     float side = kSide; // how far to look right now
     struct Known { uint32_t at = 0; int tick = 0; bool fixed = false, chases = false; int8_t withX = 0, withY = 0; /* for how many ticks (up to 3) it has moved like the first player */ };
     std::vector<Known> known;
+    std::vector<uint32_t> ranks; // of World::ends, by unique id
     std::vector<GameObject*> extended, followers;
     std::map<GameObject*, float> chasers; // triggers that send stuff to player ones height, and how fast
     std::map<GameObject*, uint8_t> gated; // parts of World::gates
@@ -408,6 +430,7 @@ private:
         flag(o->m_isNonStickY, NoStick);
         flag(o->m_isExtraSticky, Sticky);
         flag(o->m_isDontBoostY, NoBoost);
+        s.rank = ranks[o->m_uniqueID];
         s.x = real.x, s.y = real.y;
         auto const& b = o->getObjectRect();
         s.box = {b.origin.x, b.origin.y, b.origin.x + b.size.width, b.origin.y + b.size.height};
