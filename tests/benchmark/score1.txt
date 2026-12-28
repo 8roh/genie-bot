@@ -1,0 +1,50 @@
+1 400.0 1602.2 spam wave
+2 1602.2 3008.3 dual ufo + robot
+3 3008.3 4912.5 trap ship
+4 4912.5 6318.6 twin wave + cube
+5 6318.6 7724.8 dual robot + swing
+6 7724.8 9020.6 spam wave
+7 9020.6 10520.3 dual ball + ball
+8 10520.3 12658.5 trap ufo
+9 12658.5 14158.2 twin wave + ufo
+10 14158.2 15658.0 dual robot + cube
+11 15658.0 17047.4 spam wave
+12 17047.4 18640.7 mini dual ship + robot
+13 18640.7 21012.9 trap swing
+14 21012.9 22606.2 twin wave + ball
+15 22606.2 24199.6 mini dual swing + robot
+16 24199.6 25682.6 spam wave
+17 25682.6 27369.5 dual ufo + ball
+18 27369.5 29835.3 trap wave
+19 29835.3 31522.2 twin wave + ship
+20 31522.2 33209.2 dual ball + cube
+21 33209.2 35101.1 spam wave
+22 35101.1 37251.0 dual cube + cube
+23 37251.0 40698.2 trap ship
+24 40698.2 42848.1 twin wave + robot
+25 42848.1 44998.0 dual swing + ufo
+26 44998.0 47005.1 spam wave
+27 47005.1 49270.2 mini dual ball + swing
+28 49270.2 53293.4 trap ufo
+29 53293.4 55558.5 twin wave + swing
+30 55558.5 57823.6 mini dual ball + robot
+31 57823.6 59945.9 spam wave
+32 59945.9 62326.2 dual robot + ball
+33 62326.2 66925.4 trap swing
+34 66925.4 69305.7 twin wave + cube
+35 69305.7 71686.0 dual ship + cube
+36 71686.0 73923.5 spam wave
+37 73923.5 76419.0 dual ufo + cube
+38 76419.0 81421.4 trap wave
+39 81421.4 83916.9 twin wave + ufo
+40 83916.9 86412.4 dual cube + ship
+41 86412.4 88765.1 spam wave
+42 88765.1 91375.8 mini dual robot + ship
+43 91375.8 97127.0 trap ship
+44 97127.0 99737.7 twin wave + ball
+45 99737.7 102348.4 mini dual cube + ufo
+46 102348.4 104816.3 spam wave
+47 104816.3 107542.2 dual swing + cube
+48 107542.2 114445.4 trap ufo
+49 114445.4 117171.3 twin wave + ship
+50 117171.3 119897.2 dual robot + robot

@@ -10,6 +10,7 @@
 //   --geode:genie.bot.render renders the macro of an earlier run (.height=<n>, .encoder=<index>)
 //   --geode:genie.bot.tape=<file> records the level for tests/sim_check.cpp, with random input (.dice=<n>) or the route in
 //                             .seed=<file> ("m <tick> <down> <p2>" lines). Every auto bot run writes its route to route.txt
+//   --geode:genie.bot.drive=<rooms> flies through the empty rooms of tests/benchmark.py and writes where it went to drive.txt
 //   optional: --geode:genie.bot.legacy  --geode:genie.bot.tps=<n>  --geode:genie.bot.limit=<seconds>
 #include "../src/engine.hpp"
 #include "profiler.hpp"
@@ -21,6 +22,7 @@
 #include <Geode/modify/MenuLayer.hpp>
 #include <chrono>
 #include <fstream>
+#include <random>
 #include <Psapi.h>
 
 using namespace geode::prelude;
@@ -53,12 +55,66 @@ static size_t megabytes() {
     return m.PagefileUsage >> 20;
 }
 
+// flies around at random inside of the rooms of the benchmark. what it did goes into drive.txt, the obstacles get built around that
+static void drive(GJBaseGameLayer* layer) {
+    struct Room { float from, to; int seed; struct { float lo, hi, pace; } side[2]; }; // pace: seconds between two ideas, 0 = nobody steers that one
+    static std::vector<Room> rooms;
+    static std::ofstream out;
+    struct Hand { std::minstd_rand dice; bool held = false, up = false; float target = 0; int next = 0; size_t in = 1u << 30; };
+    static Hand hands[2];
+    static size_t at = 0;
+    if (rooms.empty()) {
+        std::ifstream in(*Mod::get()->getLaunchArgument("drive"));
+        for (Room r{}; in >> r.from >> r.to >> r.seed >> r.side[0].lo >> r.side[0].hi >> r.side[0].pace >> r.side[1].lo >> r.side[1].hi >> r.side[1].pace;) rooms.push_back(r);
+        rooms.push_back({1e9f, 1e9f, 0, {}});
+    }
+    if (g.frame == 1) out = std::ofstream(Mod::get()->getSaveDir() / "drive.txt"), out.precision(10), at = 0, hands[0] = hands[1] = {};
+    auto one = layer->m_player1, two = layer->m_gameState.m_isDualMode ? layer->m_player2 : one;
+    float const x = one->getPositionX();
+    if (x > rooms[at].to) at++;
+    for (int i : {0, 1}) {
+        auto p = i ? two : one;
+        auto& h = hands[i];
+        auto& side = rooms[at].side[i];
+        bool want = false;
+        if (x >= rooms[at].from && side.pace > 0 && (!i || two != one)) {
+            float const y = p->getPositionY(), vy = static_cast<float>(p->m_yVelocity), turned = p->m_isUpsideDown ? -1.f : 1.f;
+            auto chance = [&] { return static_cast<float>(h.dice() % 10000) / 10000; };
+            if (std::exchange(h.in, at) != at) h.dice.seed(rooms[at].seed + 1000 * i), h.next = 0;
+            bool const idea = g.frame >= h.next;
+            if (idea) h.next = g.frame + std::max(1, static_cast<int>(240 * side.pace * (.5f + chance()))), h.target = side.lo + (side.hi - side.lo) * chance();
+            want = h.held;
+            if (p->m_isShip) want = (y + vy * 6 - h.target) * turned < 0;
+            else if (p->m_isDart) {
+                if (idea) h.up = !h.up;
+                if (y < side.lo) h.up = true;
+                if (y > side.hi) h.up = false;
+                want = h.up != p->m_isUpsideDown;
+            }
+            else if (p->m_isBird) want = !h.held && (y - h.target) * turned < 0 && vy * turned < 2;
+            else if (p->m_isSwing) want = !h.held && (y + vy * 8 - h.target) * turned < -15;
+            else if (p->m_isRobot) {
+                if (idea) h.up = !h.up;
+                want = h.up && (h.held || p->m_isOnGround);
+            }
+            else want = idea && !h.held && p->m_isOnGround;
+        }
+        if (want != h.held) g.macro.inputs.push_back({g.frame, 1, i == 1, h.held = want});
+    }
+    auto kind = [](PlayerObject* p) { return p->m_isShip ? 1 : p->m_isBall ? 2 : p->m_isBird ? 3 : p->m_isDart ? 4 : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0; };
+    for (auto p : {one, two}) out << p->getPositionX() << ' ' << p->getPositionY() << ' ' << kind(p) << ' ' << (p->m_vehicleSize < 1) << ' ' << p->m_isUpsideDown << ' ';
+    out << std::endl;
+}
+
 static std::vector<Input> s_typed; // "typed by the user" while recording
 static std::vector<std::pair<double, double>> s_path[2]; // position at every tick: while recording, while playing
 static int s_tracing = -1;
 struct $modify(GJBaseGameLayer) {
     void processQueuedButtons(float dt, bool clear) {
         GJBaseGameLayer::processQueuedButtons(dt, clear); // first: the game queues releases when a level starts
+        static bool const drives = Mod::get()->getLaunchArgument("drive").has_value();
+        static int driven = 0;
+        if (drives && g.mode == Mode::Play && g.frame > 0 && std::exchange(driven, g.frame) != g.frame) drive(this);
         if (s_tracing >= 0 && g.frame > 0) {
             auto& path = s_path[s_tracing];
             if (g.frame == 1) path.clear();
@@ -423,6 +479,31 @@ struct $modify(CCScheduler) {
         if (record) return recordStep(pl);
         static bool const render = Mod::get()->getLaunchFlag("render");
         if (render) return renderStep(pl);
+        // empty rooms: writes a macro. later: plays that one in the finished level, it has to survive all of it
+        static bool const drives = Mod::get()->getLaunchArgument("drive").has_value();
+        static auto const proof = Mod::get()->getLaunchArgument("proof");
+        if (drives || proof) {
+            static int state = 0;
+            if (state == 0) {
+                state = 1, s_start = std::chrono::steady_clock::now();
+                g.macro = {};
+                if (proof && !loadMacro(std::filesystem::path(*proof))) finish("FAIL: no macro");
+                g.speed = intArg("speed", 6);
+                setMode(Mode::Play);
+                pl->resetLevel();
+                return;
+            }
+            static float furthest = 0;
+            float const x = pl->m_player1->getPositionX();
+            if (pl->m_player1->m_isDead) finish(fmt::format("FAIL: died at x {:.0f} y {:.0f}, tick {}", x, pl->m_player1->getPositionY(), g.frame));
+            if (pl->m_hasCompletedLevel || x > pl->m_levelLength || (furthest > 1000 && x < 100)) {
+                auto const r = saveMacro("benchmark way");
+                finish(fmt::format("PASS: got to x {:.0f} of {:.0f}, {} inputs", std::max(x, furthest), pl->m_levelLength, g.macro.inputs.size()));
+            }
+            furthest = std::max(furthest, x);
+            if (elapsed() > s_limit) finish(fmt::format("TIMEOUT at x {:.0f}", x));
+            return;
+        }
         static bool const queue = Mod::get()->getLaunchFlag("queue");
         if (queue) return queueStep(pl);
         static int phase = 0;

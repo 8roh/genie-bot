@@ -495,7 +495,8 @@ class Sim {
     void flipBoth(Player& p, bool down) {
         if (p.down == down) return;
         flip(p, down);
-        if (s.dual && !w.unlinked && !w.two && s.p[0].mode == s.p[1].mode) flip(&p == s.p ? s.p[1] : s.p[0], !down);
+        auto same = [](Mode m) { return m == Wave ? Cube : m; }; // the game forgot the wave when it compares them
+        if (s.dual && !w.unlinked && !w.two && same(s.p[0].mode) == same(s.p[1].mode)) flip(&p == s.p ? s.p[1] : s.p[0], !down);
     }
     void switchMode(Player& p, Mode to) {
         if (p.mode == to) return;

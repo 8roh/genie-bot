@@ -102,6 +102,53 @@ static void trap() {
     CHECK(one.p[0].dashing && one.p[0].y == 105 && !two.p[0].dashing && two.p[0].y > 107 && two.hold == 1);
 }
 
+// The wide lane ends in a wall seconds later, the narrow one above it is the way. Alone, and for each player of a level for two.
+static void lanes() {
+    auto w = std::make_shared<sim::World>();
+    w->objects.resize(9);
+    auto put = [&](uint32_t id, sim::Rect box) {
+        auto& o = w->objects[id];
+        o.id = id, o.type = sim::Hazard, o.flags = sim::Extended, o.box = box, o.x = o.lastX = (box.x0 + box.x1) / 2, o.y = o.lastY = (box.y0 + box.y1) / 2;
+        w->nearby.push_back(id), w->rects.push_back(box), w->ids.push_back(id);
+    };
+    put(1, {400, 220, 2400, 230}), put(2, {2390, 0, 2400, 225});
+    for (uint32_t k = 0; k < 3; k++) { // up and down between spikes
+        float const x = 420 + 100.f * k, y = k % 2 ? 252 : 275;
+        put(3 + 2 * k, {x, 0, x + 6, y - 18}), w->objects[3 + 2 * k].box.y0 = 225, w->rects.back().y0 = 225;
+        put(4 + 2 * k, {x, y + 18, x + 6, 900});
+    }
+    for (int t = 0; t < 2000; t++) w->frames.push_back({.hazards = 8, .x = t * 1.2983f});
+    for (int two = 0; two < 2; two++) {
+        w->two = two;
+        if (two) w->second = w->frames;
+        sim::State s;
+        s.dual = two, s.freeCamera = true;
+        for (auto& p : s.p) p.mode = sim::Ship, p.y = p.lastY = 120;
+        sim::Solver solver(w, s, {.threads = 2, .width = 64, .aside = true});
+        while (solver.result() == sim::Solver::Running && solver.ticks() < 10'000'000) std::this_thread::yield();
+        solver.stop();
+        CHECK(solver.result() == sim::Solver::Solved);
+    }
+}
+
+// In a dual the gravity of both is linked when they are in the same gamemode, and the game takes a wave for a cube there.
+static void linked() {
+    sim::World w;
+    w.objects.resize(2);
+    auto& o = w.objects[1];
+    o.id = 1, o.type = sim::GravityToggle, o.x = o.lastX = 100, o.y = o.lastY = 300, o.box = {90, 260, 110, 340}, o.col = 1, o.row = 3;
+    w.nearby = {1}, w.rects = {o.box}, w.ids = {1};
+    for (int t = 0; t < 20; t++) w.frames.push_back({.others = 1, .x = 90 + t * 1.2983f});
+    for (auto mode : {sim::Cube, sim::Ship}) {
+        sim::State s;
+        s.dual = s.freeCamera = true;
+        for (auto& p : s.p) p.x = p.lastX = 90;
+        s.p[0].mode = sim::Wave, s.p[0].y = s.p[0].lastY = 150, s.p[1].mode = mode, s.p[1].y = s.p[1].lastY = 300, s.p[1].down = true;
+        sim::Sim(w, s).tick(0);
+        CHECK(!s.p[1].down && s.p[0].down == (mode == sim::Cube));
+    }
+}
+
 // A player that is somewhere else than the recorded one: what follows it comes along, and a pad can turn it around.
 static void elsewhere() {
     auto w = std::make_shared<sim::World>();
@@ -310,6 +357,8 @@ int main() {
     path();
     solve();
     trap();
+    lanes();
+    linked();
     elsewhere();
     bounce();
     triggers();

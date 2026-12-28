@@ -1,6 +1,9 @@
 # v0.1.0-alpha
 
 - Auto Bot is called **Pathfinder** now
+- **Tries other routes**: when it is stuck at a wall, it goes back to where another way split off and takes that one, also when it is harder
+- The popup at the end just says how many seconds it took, the details are in the Pathfinder tab
+- Fixed the gravity in duals of a wave and a cube: the game links them like two of the same kind, the simulation did not
 - Gets much further in levels like Carmine Bullet, though it does not beat that one yet: one flight shows it the whole level, because orbs and teleports that turn it around no longer end that flight, and it hits speed portals on the same tick as a real run
 - After a mistake it goes on from the plan it had, also when that plan was not finished, and checks long plans in the game earlier
 - Keeps enough ways open that can still open a gate far ahead

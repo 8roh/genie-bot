@@ -234,11 +234,43 @@ static void drift(World const& w, std::vector<State> const& real) {
     for (auto& [k, v] : how) std::printf("  rings %s: %d\n", k.c_str(), v);
     std::printf("%d times wrong in %zu ticks\n", wrong, real.size());
 }
+// The score of tests/benchmark.py: every room on its own, how many of the 100 can be solved with that many simulated ticks each.
+// Ticks instead of seconds, so a slow or busy pc gets the same score. USUAL=1 without looking for other lanes.   sim_check <tape> bench <score.txt> [million ticks] [seed] [first] [every]
+static int bench(World world, std::vector<State> const& real, int argc, char** argv) {
+    auto w = std::make_shared<World const>(std::move(world));
+    double const budget = (argc > 4 ? std::atof(argv[4]) : 10) * 1e6;
+    int const seed = argc > 5 ? std::atoi(argv[5]) : 1, first = argc > 6 ? std::atoi(argv[6]) : 1, every = argc > 7 ? std::atoi(argv[7]) : 1;
+    std::ifstream in(argv[3]);
+    int solved = 0, rooms = 0, n = 0;
+    std::string name;
+    for (float from, to; in >> n >> from >> to && std::getline(in, name);) {
+        if (n < first || (n - first) % every) continue;
+        auto tick = [&](float x) { return static_cast<int>(std::find_if(real.begin(), real.end(), [&](State const& s) { return s.p[0].x >= x; }) - real.begin()); };
+        int const at = tick(from);
+        State start = real.at(at);
+        start.dead = false, start.frame = start.frame2 = at;
+        Solver::Options o;
+        o.threads = std::getenv("THREADS") ? std::atoi(std::getenv("THREADS")) : 6, o.seed = seed, o.until = tick(to);
+        o.aside = !std::getenv("USUAL");
+        if (std::getenv("LOG")) o.log = [](int at, int end) { std::printf("    step %d ends, on from step %d%s\n", std::abs(end), at, end < 0 ? " in another lane" : ""); };
+        auto const t0 = std::chrono::steady_clock::now();
+        Solver solver(w, start, o);
+        while (solver.result() == Solver::Running && solver.ticks() < budget) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        solver.stop();
+        bool const good = solver.result() == Solver::Solved;
+        rooms++, solved += good;
+        std::printf("%s %3d%-26s %5.1f M ticks %5.1f s  got %3.0f %%\n", good ? "yes" : "NO ", n, name.c_str(), solver.ticks() / 1e6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), good ? 100. : 100. * solver.lasted() / (o.until - at));
+        std::fflush(stdout);
+    }
+    std::printf("SCORE %d/%d\n", solved, rooms);
+    return 0;
+}
 int main(int argc, char** argv) {
     std::vector<State> real;
     World w = load(argv[1], real);
     if (argc > 2 && std::string(argv[2]) == "drift") return drift(w, real), 0;
     if (argc > 4 && std::string(argv[2]) == "show") { for (int t = std::atoi(argv[3]); t <= std::atoi(argv[4]) && t < (int)real.size(); t++) { auto& f = w.frames[t]; std::printf("%d", t), show("", real[t]); for (int i = 0; i < 1 + real[t].dual; i++) if (real[t].p[i].rings[0]) { std::printf("     rings%d", i); for (auto r : real[t].p[i].rings) if (r) std::printf(" %u", r); std::printf(" now %d\n", real[t].p[i].ringsNow); } std::printf("     frame x %.2f lo %.2f hi %.2f zoom %.3f offset %.2f zooming %d gravity %.2f | middle %.2f height %.2f last %.2f\n", f.x, f.lo, f.hi, f.zoom, f.offsetY, f.zooming, f.gravity, real[t].middle, real[t].height, real[t].lastHi); } return 0; }
+    if (argc > 3 && std::string(argv[2]) == "bench") return bench(std::move(w), real, argc, argv);
     if (argc > 6 && std::string(argv[2]) == "map") return map(w, std::atof(argv[3]), std::atof(argv[4]), std::atof(argv[5]), std::atof(argv[6])), 0;
     if (argc > 6 && std::string(argv[2]) == "boxes") { // what is in x0 x1 y0 y1, where it was first
         std::map<uint32_t, bool> seen;

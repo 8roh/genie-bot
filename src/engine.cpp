@@ -1610,8 +1610,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         g.macro.path = a.verifiedPath;
         autoStats.result = fmt::format("Done: {} inputs at {:.0f} TPS, verified from 0%{}", g.macro.inputs.size(), g.tps,
             a.firstSize > a.verified.size() ? fmt::format(" (first route had {})", a.firstSize) : "");
-        log::info("pathfinder: {} ({} tries)", autoStats.result, autoStats.tries);
-        Notification::create(autoStats.result, NotificationIcon::Success)->show();
+        auto const popup = fmt::format("Done in {:.0f} seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - autoStats.began).count());
+        log::info("pathfinder: {}, {} ({} tries)", popup, autoStats.result, autoStats.tries);
+        Notification::create(popup, NotificationIcon::Success)->show();
         setMode(Mode::Play);
     }
 
@@ -1728,6 +1729,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (p.from < static_cast<int>(p.plan.size()) && p.same < 2) o.rest.assign(p.plan.begin() + p.from, p.plan.end());
         o.unit = static_cast<float>(g.tps / 240);
         o.few = !p.hard;
+        o.aside = p.back >= 4 * g.tps; // the usual way first. always looking for others got stuck at 53 % of Carmine Bullet
         o.onThread = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }; // the picture stays smooth
         auto s = it->second;
         s.dead = false;

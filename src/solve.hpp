@@ -43,7 +43,7 @@ class Solver {
 public:
     enum Result { Running, Solved, Failed };
     using Path = std::vector<std::array<float, 6>>; // x, y and speed up of both players before every tick
-    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ };
+    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ };
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
@@ -74,7 +74,7 @@ private:
     // in 2 player levels they mostly dont care about each other, so solve them alone (`split`)
     // and any p1 goes with any p2 that has the same State::events
     struct Live { State s; uint32_t from = 0, from2 = 0 /* that of the second player */; uint64_t bits = 0, key = 0; int clicks = 0; };
-    struct Part { std::vector<uint32_t> from, from2, events, cell; std::vector<uint64_t> bits; std::vector<Live> full; }; // `full` only now and then
+    struct Part { std::vector<uint32_t> from, from2, events, cell, lane /* see label() */; std::array<std::vector<float>, 2> high /* of both players, see kind() */; std::vector<uint64_t> bits; std::vector<Live> full; }; // `full` only now and then
     struct Step { bool split = false; Part part[2]; };
     static constexpr size_t kGroups = 16;
     static constexpr uint64_t kFirst = 0x5555555555555555; // its bits in Live::bits
@@ -344,8 +344,20 @@ private:
     // this lane ended in a wall so nobody gets to be there. sometimes the jump depends on where inside of a tick you are,
     // and that got decided ages ago, then its the shift that nobody gets to have
     struct Gate { size_t at; std::array<std::vector<float>, 2> lanes; bool shift = false; }; // heights (or shifts) per player, sorted. empty = can be anywhere
+    // a whole lane that is known to end in a wall, from step `at` up to there: where it is in each step, from and to by player
+    using Ranges = std::array<std::vector<std::pair<float, float>>, 2>;
+    struct Dead {
+        size_t at = 0;
+        std::vector<Ranges> steps;
+        void add(Dead const& o) {
+            if (o.at < at) steps.insert(steps.begin(), at - o.at, {}), at = o.at;
+            if (at + steps.size() < o.at + o.steps.size()) steps.resize(o.at + o.steps.size() - at);
+            for (size_t k = 0; k < o.steps.size(); k++) for (int i : {0, 1}) steps[k + o.at - at][i].insert(steps[k + o.at - at][i].end(), o.steps[k][i].begin(), o.steps[k][i].end());
+        }
+    };
     static constexpr float apart = 60; // how far a way has to be from those to be another one
     static float lane(sim::Player const& p) { return p.down ? p.y + 1e5f : p.y; } // upside down is another one
+    static float kind(sim::Player const& p) { return p.y + 1e4f * static_cast<float>(p.mode); }
     float shifted(State const& s, int i) const { return s.p[i].x - w->seenBy(i)[std::min<int>(i && !w->second.empty() ? s.frame2 : s.frame, w->ticks() - 1)].x; }
     bool inside(Gate const& g, State const& s, int only) const {
         for (int i = 0; i < 2; i++) {
@@ -394,6 +406,105 @@ private:
             }
         }
         return {};
+    }
+
+    bool inside(Dead const& dead, size_t step, State const& s, int only) const {
+        if (step < dead.at || step >= dead.at + dead.steps.size()) return false;
+        for (int i = 0; i < 2; i++) {
+            auto& in = dead.steps[step - dead.at][i];
+            if (in.empty()) continue;
+            if (i > s.dual || (only >= 0 && only != i)) return false;
+            float const y = kind(s.p[i]);
+            if (std::none_of(in.begin(), in.end(), [&](auto& r) { return y > r.first - 7 && y < r.second + 7; })) return false;
+        }
+        return true;
+    }
+    static std::array<std::vector<float>, 2> heights(std::vector<Live> const& all) {
+        std::array<std::vector<float>, 2> out;
+        for (int i : {0, 1}) for (auto& x : all) out[i].push_back(kind(x.s.p[i]));
+        return out;
+    }
+    // which lane everyone is in: same gamemode and no gap between their heights
+    std::vector<uint32_t> label(std::vector<Live> const& all, int only) const {
+        std::vector<uint32_t> out(all.size(), 1);
+        std::vector<std::pair<float, uint32_t>> order;
+        for (int i = 0; i < 2; i++) if (only < 0 || only == i) {
+            order.clear();
+            for (uint32_t k = 0; k < all.size(); k++) if (only == i || i <= all[k].s.dual) order.push_back({kind(all[k].s.p[i]), k});
+            std::sort(order.begin(), order.end());
+            uint32_t n = 1;
+            for (size_t k = 0; k < order.size(); k++) {
+                if (k && order[k].first - order[k - 1].first > 14) n++;
+                out[order[k].second] = out[order[k].second] * 256 + n;
+            }
+        }
+        return out;
+    }
+    // An easy lane can end in a wall long after the hard one next to it died out. Goes back to the last step before `before`
+    // where someone was in another lane than all of those who end here, and leaves only them there.
+    // `who` hit the wall, only matters where they are solved alone
+    std::optional<Dead> aside(std::vector<Step>& steps, size_t before, int who) const {
+        Dead dead;
+        std::vector<char> doomed(steps.back().part[steps.back().split ? who : 0].lane.size(), 1), next;
+        for (size_t at = steps.size(); at-- > 1;) {
+            bool const alone = steps[at].split;
+            auto& one = steps[at].part[alone ? who : 0];
+            std::vector<uint32_t> others;
+            if (at + 1 < steps.size()) {
+                auto const& after = steps[at + 1].part[steps[at + 1].split ? who : 0];
+                std::vector<uint32_t> bad;
+                for (size_t k = 0; k < doomed.size(); k++) if (doomed[k]) bad.push_back(one.lane[who == 1 && !steps[at + 1].split ? after.from2[k] : after.from[k]]);
+                std::sort(bad.begin(), bad.end());
+                bad.erase(std::unique(bad.begin(), bad.end()), bad.end());
+                next.assign(one.lane.size(), 0);
+                for (uint32_t k = 0; k < next.size(); k++) if (!(next[k] = std::binary_search(bad.begin(), bad.end(), one.lane[k]))) others.push_back(k);
+                doomed.swap(next);
+            }
+            Ranges here;
+            for (int i = 0; i < 2; i++) if (!alone || i == who) {
+                std::vector<float> ys;
+                for (size_t k = 0; k < doomed.size(); k++) if (doomed[k] && k < one.high[i].size()) ys.push_back(one.high[i][k]);
+                std::sort(ys.begin(), ys.end());
+                for (float y : ys) if (here[i].empty() || y - here[i].back().second > 14) here[i].push_back({y, y}); else here[i].back().second = y;
+            }
+            dead.steps.push_back(std::move(here));
+            if (at >= before || others.empty()) continue;
+            auto const all = replay(steps, at, alone ? who : 0);
+            if (all.empty()) return {};
+            if (alone && (steps[at].part[1 - who].full = replay(steps, at, 1 - who)).empty()) return {};
+            dead.at = at;
+            std::reverse(dead.steps.begin(), dead.steps.end());
+            Part left;
+            for (auto k : others) {
+                left.from.push_back(one.from[k]), left.from2.push_back(one.from2[k]), left.events.push_back(one.events[k]), left.cell.push_back(one.cell[k]), left.lane.push_back(one.lane[k]), left.bits.push_back(one.bits[k]), left.full.push_back(all[k]);
+                for (int i : {0, 1}) if (k < one.high[i].size()) left.high[i].push_back(one.high[i][k]);
+            }
+            one = std::move(left);
+            steps.resize(at + 1);
+            return dead;
+        }
+        return {};
+    }
+    // everyone (of that player, where they are solved alone) at that step again, only a few steps still have them
+    std::vector<Live> replay(std::vector<Step> const& steps, size_t at, int who) const {
+        size_t from = at;
+        for (; from > 0 && steps[from].part[who].full.empty(); from--) if (steps[from].split != steps[from - 1].split) return {};
+        auto all = steps[from].part[who].full;
+        while (from++ < at) {
+            auto& part = steps[from].part[who];
+            std::vector<Live> now(part.bits.size());
+            for (size_t k = 0; k < now.size(); k++) {
+                auto& x = now[k] = all[part.from[k]];
+                for (int t = 0; t < kTicks; t++) {
+                    auto const hold = static_cast<uint8_t>(part.bits[k] >> 4 * t & 15);
+                    x.clicks += ((hold ^ x.s.hold) & 3) != 0;
+                    Sim(*w, x.s).tick(hold, steps[from].split ? who : -1);
+                }
+                x.from = part.from[k], x.from2 = part.from2[k], x.bits = part.bits[k];
+            }
+            all.swap(now);
+        }
+        return all;
     }
 
     // someone for player one `k` of the last step
@@ -448,11 +559,15 @@ private:
         std::vector<int> walls; // how often it ended about there
         size_t behind = 4;
         int fails = 0, idle = 0, sweeps = 0, wall = 0, bestStep = 0, bestAt = 0, stuck = 2; // stuck: which player is, 2 = both or no idea
+        int asideFor = 0, turns = 0; // the wall that aside() is for, and how often it was used there
+        size_t asideAt = 1 << 30;
+        std::optional<Dead> dead; // while it tries another lane. it got to `tried` there and failed `misses` times since
+        int tried = 0, misses = 0, slips = 0;
         length = kTicks;
         int const second = std::max(1, static_cast<int>(240 * o.unit) / length);
         front[0].assign(1, {first});
         front[0][0].s.dead = front[0][0].s.done = false;
-        steps.push_back({false, {{{0}, {0}, {0}, {0}, {0}, front[0]}, {}}});
+        steps.push_back({false, {{{0}, {0}, {0}, {0}, {0}, heights(front[0]), {0}, front[0]}, {}}});
         while (!stopping) {
             if (!o.rest.empty() && !steps.back().split && (steps.size() < 8 || steps.size() % 12 == 0)) {
                 std::pair<int, size_t> lasts;
@@ -540,6 +655,7 @@ private:
             }
             for (int i = 0; i < 1 + split; i++) {
                 if (!gates.empty()) std::erase_if(after[i], [&](Live const& x) { return closed[cell(x.s, split ? i : -1)]; });
+                if (dead) std::erase_if(after[i], [&](Live const& x) { return inside(*dead, steps.size(), x.s, split ? i : -1); });
                 for (auto& g : gates) if (g.at == steps.size()) std::erase_if(after[i], [&](Live const& x) { return inside(g, x.s, split ? i : -1); });
             }
             int who = !split || after[0].empty() == after[1].empty() ? 2 : after[1].empty(); // was stopped
@@ -557,7 +673,39 @@ private:
                 if (++idle > 300) return Failed;
                 if (at > bestAt) idle = 0, bestAt = at, behind = 4, found = trace(steps, 0, mate(steps.back(), 0), 0, 0);
                 if (static_cast<int>(walls.size()) <= at / 8) walls.resize(at / 8 + 1);
-                if (fails > (++walls[at / 8] > 14 ? 4 : 12)) { // we know this wall already, stop wasting time and take another lane
+                if (at > asideFor + second / 4) asideFor = at, asideAt = std::max(0, at - second), turns = 0; // the ones that split up just now are for the wider search
+                auto elsewhere = [&](Dead way) { // everyone else at that step goes on
+                    dead = std::move(way);
+                    if (o.log) o.log(static_cast<int>(dead->at), -at);
+                    wall = tried = static_cast<int>(dead->at), fails = misses = 0;
+                    for (int i : {0, 1}) front[i] = steps.back().part[i].full;
+                };
+                int const which = who == 2 ? turns % 2 : who;
+                if (dead && at > static_cast<int>(dead->at + dead->steps.size())) dead.reset(); // that was the way
+                else if (dead && at + 2 > static_cast<int>(dead->at + dead->steps.size())) { // some got back into the closed one where nobody was before
+                    auto more = ++slips < 8 ? aside(steps, asideAt, which) : std::nullopt;
+                    if (more) {
+                        more->add(*dead);
+                        elsewhere(std::move(*more));
+                        continue;
+                    }
+                    dead.reset();
+                }
+                else if (dead) {
+                    if (at > tried + second / 4) tried = at, misses = 0;
+                    if (++misses > 4 + 2 * turns) { // not that one either, or it is even harder. the first one again, with more
+                        dead.reset();
+                        if (o.log) o.log(at, asideFor);
+                        fails = 2 * turns;
+                    }
+                }
+                else if (o.aside && fails == 1 + 2 * std::min(turns, 4) && at + second / 4 > asideFor) if (auto way = aside(steps, asideAt, which)) {
+                    if (turns++ % 2) asideAt = way->at - std::min<size_t>(way->at - 1, second / 4);
+                    slips = 0;
+                    elsewhere(std::move(*way));
+                    continue;
+                }
+                if (!dead && fails > (++walls[at / 8] > 14 ? 4 : 12)) { // we know this wall already, stop wasting time and take another lane
                     if (missed >= 0) { // cant reach the last orb i guess, so the ones before have to be enough
                         auto& left = ahead[missed];
                         auto& gate = w->gates[missed];
@@ -596,7 +744,7 @@ private:
                     }
                 }
                 if (fails > 24) return Failed;
-                int back = at - (2 + (1 << std::min(fails % 2 ? fails / 4 + 1 : fails / 2 + 2, 14)));
+                int back = at - (2 + (1 << std::min(fails % 2 && !dead ? fails / 4 + 1 : fails / 2 + 2, 14))); // getting into another lane has to start early
                 while (back > 0 && (back >= at || steps[back].part[0].full.empty())) back--;
                 if (back < 0) back = 0;
                 steps.resize(back + 1);
@@ -611,6 +759,7 @@ private:
                 front[i] = std::move(after[i]);
                 auto& part = made.part[i];
                 for (auto& x : front[i]) part.from.push_back(x.from), part.from2.push_back(x.from2), part.events.push_back(x.s.events), part.cell.push_back(cell(x.s, split ? i : -1)), part.bits.push_back(x.bits);
+                if (o.aside) part.lane = label(front[i], split ? i : -1), part.high = heights(front[i]);
                 if (at % 4 == 0) part.full = front[i];
             }
             steps.push_back(std::move(made));
@@ -645,7 +794,7 @@ private:
                 Sim(*w, x.s).tick(hold);
             }
             Step made;
-            made.part[0] = {{x.from}, {x.from2}, {x.s.events}, {cell(x.s, -1)}, {x.bits}, {}};
+            made.part[0] = {{x.from}, {x.from2}, {x.s.events}, {cell(x.s, -1)}, {1}, heights({x}), {x.bits}, {}};
             if (steps.size() % 4 == 0) made.part[0].full = {x};
             steps.push_back(std::move(made));
         }

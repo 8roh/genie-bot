@@ -22,3 +22,7 @@ cmake --build build
 ```
 
 `tests/core_test.cpp` tests the simulation and the solver without the game. `-DGENIE_SELFTEST=ON` builds a version that plays a level by itself, see the top of `tests/ingame_test.cpp`.
+
+## Benchmark
+
+`tests/benchmark/` holds two levels with 100 very hard rooms, and `tests/benchmark.py` made them. A macro that beats both in the real game exists, so every room is possible. `sim_check <tape> bench <score file>` tries each room alone with the same number of simulated ticks, so the score out of 100 does not depend on the PC. It moves a few points with the seed, compare more than one.
