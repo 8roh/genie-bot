@@ -76,7 +76,7 @@ static int solve(World world, State start, int argc, char** argv) {
         uint8_t last = start.hold;
         for (size_t t = 0; t < solver.route().size(); t++) for (int p = 0; p < 2; p++) {
             auto const h = solver.route()[t];
-            for (int n = ((h ^ last) >> p & 1) + (h & Sim::kAgain << p ? 2 : 0); n-- > 0;) out << "m " << t << ' ' << ((h >> p ^ n) & 1) << ' ' << p << '\n';
+            for (int n = ((h ^ last) >> p & 1) + 2 * Sim::extra(h, p); n-- > 0;) out << "m " << t << ' ' << ((h >> p ^ n) & 1) << ' ' << p << '\n';
             last = (last & ~(1 << p)) | (h & 1 << p);
         }
     }
@@ -235,7 +235,7 @@ static void drift(World const& w, std::vector<State> const& real) {
     std::printf("%d times wrong in %zu ticks\n", wrong, real.size());
 }
 // The score of tests/benchmark.py: every room on its own, how many of the 100 can be solved with that many simulated ticks each.
-// Ticks instead of seconds, so a slow or busy pc gets the same score. USUAL=1 without looking for other lanes.   sim_check <tape> bench <score.txt> [million ticks] [seed] [first] [every]
+// Ticks instead of seconds, so a slow or busy pc gets the same score. USUAL=1 without looking for other lanes or more than two clicks at once.   sim_check <tape> bench <score.txt> [million ticks] [seed] [first] [every]
 static int bench(World world, std::vector<State> const& real, int argc, char** argv) {
     auto w = std::make_shared<World const>(std::move(world));
     double const budget = (argc > 4 ? std::atof(argv[4]) : 10) * 1e6;
@@ -251,7 +251,7 @@ static int bench(World world, std::vector<State> const& real, int argc, char** a
         start.dead = false, start.frame = start.frame2 = at;
         Solver::Options o;
         o.threads = std::getenv("THREADS") ? std::atoi(std::getenv("THREADS")) : 6, o.seed = seed, o.until = tick(to);
-        o.aside = !std::getenv("USUAL");
+        o.aside = o.many = !std::getenv("USUAL");
         if (std::getenv("LOG")) o.log = [](int at, int end) { std::printf("    step %d ends, on from step %d%s\n", std::abs(end), at, end < 0 ? " in another lane" : ""); };
         auto const t0 = std::chrono::steady_clock::now();
         Solver solver(w, start, o);
@@ -271,6 +271,19 @@ int main(int argc, char** argv) {
     if (argc > 2 && std::string(argv[2]) == "drift") return drift(w, real), 0;
     if (argc > 4 && std::string(argv[2]) == "show") { for (int t = std::atoi(argv[3]); t <= std::atoi(argv[4]) && t < (int)real.size(); t++) { auto& f = w.frames[t]; std::printf("%d", t), show("", real[t]); for (int i = 0; i < 1 + real[t].dual; i++) if (real[t].p[i].rings[0]) { std::printf("     rings%d", i); for (auto r : real[t].p[i].rings) if (r) std::printf(" %u", r); std::printf(" now %d\n", real[t].p[i].ringsNow); } std::printf("     frame x %.2f lo %.2f hi %.2f zoom %.3f offset %.2f zooming %d gravity %.2f | middle %.2f height %.2f last %.2f\n", f.x, f.lo, f.hi, f.zoom, f.offsetY, f.zooming, f.gravity, real[t].middle, real[t].height, real[t].lastHi); } return 0; }
     if (argc > 3 && std::string(argv[2]) == "bench") return bench(std::move(w), real, argc, argv);
+    if (argc > 6 && std::string(argv[2]) == "rates") { // <from tick> <until> <lowest> <step> [highest]: is there a way at each rate (tape at 240), then what leastTps() says
+        int const from = std::atoi(argv[3]), until = std::atoi(argv[4]);
+        State s = real.at(from);
+        s.dead = false, s.frame = s.frame2 = from;
+        std::atomic<bool> const stop = false;
+        Solver::Options o;
+        o.threads = 6, o.many = true;
+        for (int rate = std::atoi(argv[5]); rate <= (argc > 7 ? std::atoi(argv[7]) : 960); rate += std::atoi(argv[6])) std::printf("%d%s ", rate, fits(w, s, until, 240, rate, o, 2.5e6 * rate / 240, stop) ? "+" : "-"), std::fflush(stdout);
+        auto const t0 = std::chrono::steady_clock::now();
+        double const least = leastTps(w, s, until, 240, 960, o, stop);
+        std::printf("\nlowest %.0f, found in %.1f s\n", least, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        return 0;
+    }
     if (argc > 6 && std::string(argv[2]) == "map") return map(w, std::atof(argv[3]), std::atof(argv[4]), std::atof(argv[5]), std::atof(argv[6])), 0;
     if (argc > 6 && std::string(argv[2]) == "boxes") { // what is in x0 x1 y0 y1, where it was first
         std::map<uint32_t, bool> seen;
@@ -301,7 +314,7 @@ int main(int argc, char** argv) {
         std::map<std::pair<int, int>, int> clicks;
         for (int t, down, two; std::fscanf(in, " m %d %d %d", &t, &down, &two) == 3;) clicks[{t, two}]++;
         std::fclose(in);
-        for (auto [at, count] : clicks) if (count > 1 && at.first + 1 < static_cast<int>(holds.size())) holds[at.first + 1] |= Sim::kAgain << at.second;
+        for (auto [at, count] : clicks) if (count > 1 && at.first + 1 < static_cast<int>(holds.size())) holds[at.first + 1] |= ((count / 2 & 1) * Sim::kAgain | (count / 2 > 1) * Sim::kTwice) << at.second;
     }
     int const print = argc > 2 ? std::atoi(argv[2]) : 12, n = static_cast<int>(real.size()) - 1;
     std::map<std::string, std::pair<int, int>> kinds;

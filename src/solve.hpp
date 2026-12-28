@@ -43,7 +43,7 @@ class Solver {
 public:
     enum Result { Running, Solved, Failed };
     using Path = std::vector<std::array<float, 6>>; // x, y and speed up of both players before every tick
-    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ };
+    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ };
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
@@ -70,14 +70,15 @@ public:
     std::vector<uint8_t> const& route() const { return found; } // buttons by tick, see State::hold, only when it is not running any more
 
 private:
-    static constexpr int kTicks = 16; // 4 bits each
+    static constexpr int kTicks = 16, kBits = 6; // for each of them
+    using Bits = unsigned __int128;
     // in 2 player levels they mostly dont care about each other, so solve them alone (`split`)
     // and any p1 goes with any p2 that has the same State::events
-    struct Live { State s; uint32_t from = 0, from2 = 0 /* that of the second player */; uint64_t bits = 0, key = 0; int clicks = 0; };
-    struct Part { std::vector<uint32_t> from, from2, events, cell, lane /* see label() */; std::array<std::vector<float>, 2> high /* of both players, see kind() */; std::vector<uint64_t> bits; std::vector<Live> full; }; // `full` only now and then
+    struct Live { State s; uint32_t from = 0, from2 = 0 /* that of the second player */; Bits bits = 0; uint64_t key = 0; int clicks = 0; };
+    struct Part { std::vector<uint32_t> from, from2, events, cell, lane /* see label() */; std::array<std::vector<float>, 2> high /* of both players, see kind() */; std::vector<Bits> bits; std::vector<Live> full; }; // `full` only now and then
     struct Step { bool split = false; Part part[2]; };
     static constexpr size_t kGroups = 16;
-    static constexpr uint64_t kFirst = 0x5555555555555555; // its bits in Live::bits
+    static constexpr Bits kFirst = [] { Bits b = 0; for (int i = 0; i < kTicks * kBits; i += 2) b |= Bits(1) << i; return b; }(); // its bits in Live::bits
 
     std::shared_ptr<World const> w;
     Options o;
@@ -153,14 +154,17 @@ private:
     void work(Local& l, std::vector<Live>& now, int only) {
         for (int t = 0; t < length && !stopping && !together; t++) {
             l.next.clear();
-            size_t const slots = std::bit_ceil(now.size() * 32 + 16); // up to 16 ways each
+            size_t ways = 0;
+            auto can = [&](State const& s, int i) { return s.dual || !i ? std::min(o.many ? 3 : 1, Sim::canAgain(s.p[i])) : 0; };
+            for (auto& a : now) ways += 2 * (1 + std::max(can(a.s, 0), can(a.s, 1))) * (w->two && a.s.dual ? 2 * (1 + can(a.s, 1)) : 1);
+            size_t const slots = std::bit_ceil(ways * 2 + 16);
             l.table.assign(slots, 0);
             for (auto& a : now) {
                 bool const both = w->two && a.s.dual;
-                bool const again[2] = {Sim::canAgain(a.s.p[0]) || (a.s.dual && !both && Sim::canAgain(a.s.p[1])), both && Sim::canAgain(a.s.p[1])};
-                for (uint8_t way = 0; way < (again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); way++) {
-                    if ((!both && way & 2) || (only == 0 && way & 10) || (only == 1 && way & 5)) continue;
-                    if ((way & 4 && !again[0]) || (way & 8 && !again[1])) continue;
+                int const again[2] = {both ? can(a.s, 0) : std::max(can(a.s, 0), can(a.s, 1)), both ? can(a.s, 1) : 0};
+                for (uint8_t way = 0; way < (again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); way++) {
+                    if ((!both && way & 2) || (only == 0 && way & 0b101010) || (only == 1 && way & 0b010101)) continue;
+                    if (Sim::extra(way, 0) > again[0] || Sim::extra(way, 1) > again[1]) continue;
                     auto& b = l.next.emplace_back(a);
                     b.s.dead = false;
                     uint8_t const hold = way;
@@ -171,8 +175,8 @@ private:
                     if (only >= 0 && (sim.shared || b.s.done)) { together = true; return; }
                     if (b.s.dead && sim.sealed) closedAt[sim.sealed - 1] = stepNow;
                     if (b.s.dead || blocked(a.s, b.s, only) || (t == length - 1 && lost(b.s, only))) { l.next.pop_back(); continue; }
-                    b.bits |= static_cast<uint64_t>(hold) << 4 * t;
-                    b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += (hold & 12) ? 2 : 0;
+                    b.bits |= static_cast<Bits>(hold) << kBits * t;
+                    b.clicks += ((hold ^ a.s.hold) & (only < 0 ? 3 : 1 << only)) != 0, b.clicks += 2 * std::max(Sim::extra(hold, 0), Sim::extra(hold, 1));
                     b.key = mix(keyOf(*w, b.s, fine, only), opens(b.s, only));
                     size_t at = b.key & (slots - 1);
                     while (l.table[at] && l.next[l.table[at] - 1].key != b.key) at = (at + 1) & (slots - 1);
@@ -496,7 +500,7 @@ private:
             for (size_t k = 0; k < now.size(); k++) {
                 auto& x = now[k] = all[part.from[k]];
                 for (int t = 0; t < kTicks; t++) {
-                    auto const hold = static_cast<uint8_t>(part.bits[k] >> 4 * t & 15);
+                    auto const hold = buttons(part.bits[k], t);
                     x.clicks += ((hold ^ x.s.hold) & 3) != 0;
                     Sim(*w, x.s).tick(hold, steps[from].split ? who : -1);
                 }
@@ -790,7 +794,7 @@ private:
             x.bits = 0;
             for (int t = 0; t < length; t++) {
                 uint8_t const hold = o.rest[at + t];
-                x.bits |= static_cast<uint64_t>(hold) << 4 * t;
+                x.bits |= static_cast<Bits>(hold) << kBits * t;
                 Sim(*w, x.s).tick(hold);
             }
             Step made;
@@ -821,10 +825,11 @@ private:
         ready.wait(lock, [&] { return !left; });
     }
 
+    static uint8_t buttons(Bits b, int t) { return static_cast<uint8_t>(b >> kBits * t & ((1 << kBits) - 1)); }
     // inputs up to the last step (first / second = where to take p1 and p2 from), then `n` ticks of `bits`
-    std::vector<uint8_t> trace(std::vector<Step> const& steps, uint32_t from, uint32_t from2, uint64_t bits, int n) const {
+    std::vector<uint8_t> trace(std::vector<Step> const& steps, uint32_t from, uint32_t from2, Bits bits, int n) const {
         std::vector<uint8_t> out;
-        auto add = [&](uint64_t b, int count) { for (int t = count; t-- > 0;) out.push_back(b >> 4 * t & 15); };
+        auto add = [&](Bits b, int count) { for (int t = count; t-- > 0;) out.push_back(buttons(b, t)); };
         add(bits, n);
         if (!w->two) from2 = from;
         for (size_t i = steps.size() - 1; i > 0; i--) {
@@ -837,5 +842,87 @@ private:
         return out;
     }
 };
+
+// The recording from tick `from` to `until` with `ratio` times as many ticks, which are where they would be if all of it ran at that rate.
+// shortcut: nothing for teleports to unrecorded places and no other recordings, add `places` when one of those levels gets a wrong rate
+inline World resampled(World const& w, int from, int until, double ratio) {
+    World r;
+    r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.spots = w.spots;
+    r.sectionX = w.sectionX, r.sectionY = w.sectionY, r.ceiling = w.ceiling, r.end = w.end;
+    r.fixGravity = w.fixGravity, r.circles = w.circles, r.noSqueeze = w.noSqueeze, r.unlinked = w.unlinked, r.legacyRobot = w.legacyRobot;
+    r.impulseFix = w.impulseFix, r.two = w.two, r.turnSync = w.turnSync;
+    std::unordered_map<uint64_t, uint32_t> have; // by where it was in `w` and if it moves: only in the first part of a tick
+    auto copy = [&](std::vector<Frame> const& in, std::vector<Frame>& to) {
+        auto list = [&](uint32_t at, int n, bool moves) {
+            auto const start = static_cast<uint32_t>(r.nearby.size());
+            for (uint32_t i = at; i < at + n; i++) {
+                auto const [it, isNew] = have.emplace(static_cast<uint64_t>(w.nearby[i]) << 1 | moves, static_cast<uint32_t>(r.objects.size()));
+                if (isNew) {
+                    auto& o = r.objects.emplace_back(w.objects[w.nearby[i]]);
+                    if (!moves) o.lastX = o.x, o.lastY = o.y, o.lastAngle = o.angle;
+                }
+                r.nearby.push_back(it->second), r.rects.push_back(w.rects[i]), r.ids.push_back(w.ids[i]);
+            }
+            return start;
+        };
+        int const last = std::min(until, static_cast<int>(in.size()) - 1);
+        double at = from;
+        for (auto n = static_cast<int64_t>(from * ratio) + 1; at < last; n++) {
+            double const next = n / ratio;
+            if (next - at < 1e-6) continue;
+            int const i = static_cast<int>(at + 1e-6);
+            auto const& a = in[i];
+            auto const& b = in[std::min<size_t>(i + 1, in.size() - 1)];
+            auto const into = static_cast<float>(at - i);
+            bool const fresh = to.empty() || at - i < next - at; // no part of this tick was there yet
+            Frame f = a;
+            f.x += (b.x - a.x) * into, f.y += (b.y - a.y) * into;
+            f.dt *= static_cast<float>(next - at);
+            f.chase = std::min(1.f, f.chase * static_cast<float>(next - at));
+            if (!fresh) f.jump[0] = f.jump[1] = 0;
+            f.at = list(a.at, a.others + a.solids + a.hazards, fresh);
+            f.followAt = list(a.followAt, a.follow, fresh);
+            to.push_back(f);
+            at = next;
+        }
+    };
+    copy(w.frames, r.frames);
+    if (!w.second.empty()) copy(w.second, r.second);
+    return r;
+}
+
+// how many simulated ticks it took to find a way from `s` to tick `until` (both counted at `tps`) with clicks at `rate`, 0 = there is none
+inline double fits(World const& w, State s, int until, double tps, double rate, Solver::Options o, double budget, std::atomic<bool> const& stop) {
+    auto const part = std::make_shared<World>(resampled(w, s.frame, until, rate / tps));
+    s.frame = s.frame2 = s.place = s.place2 = s.world = 0;
+    s.dead = s.done = false;
+    o.rest.clear(), o.guide = {};
+    o.unit = static_cast<float>(rate / 240);
+    Solver solver(part, s, o);
+    while (solver.result() == Solver::Running && solver.ticks() < budget && !stop) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return solver.result() == Solver::Solved ? static_cast<double>(std::max(1ll, solver.ticks())) : 0;
+}
+
+// The lowest rate that does, 0 = none up to `most`, `tps` = the rate is not the problem.
+// Every click window in between has to have a tick in it then, so this measures them without knowing where they are.
+inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop) {
+    double took = 0; // at the last rate that worked, a lower one does not get much more than that
+    auto passes = [&](double rate) {
+        double const all = 2.5e6 * rate / tps, now = fits(w, s, until, tps, rate, o, took ? std::min(all, 3 * took + 5e5) : all, stop);
+        if (now) took = now;
+        return now > 0;
+    };
+    if (fits(w, s, until, tps, tps, o, 1e7, stop)) return tps; // gets more, so a wall that is just hard does not count
+    double low = tps, high = std::min(most, tps * 2);
+    while (!stop && !passes(high)) {
+        if (high >= most) return 0;
+        low = high, high = std::min(most, high * 2);
+    }
+    while (!stop && high - low > std::max(1., low * .01)) {
+        double const middle = std::round((low + high) / 2);
+        (passes(middle) ? high : low) = middle;
+    }
+    return stop ? 0 : high;
+}
 
 } // namespace genie::sim

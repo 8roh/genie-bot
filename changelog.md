@@ -2,13 +2,14 @@
 
 - Auto Bot is called **Pathfinder** now
 - **Tries other routes**: when it is stuck at a wall, it goes back to where another way split off and takes that one, also when it is harder
+- **Clicks as often as it needs to in one frame**: orbs stacked on each other and the jump after them were impossible for it, it stopped after two clicks
 - The popup at the end just says how many seconds it took, the details are in the Pathfinder tab
 - Fixed the gravity in duals of a wave and a cube: the game links them like two of the same kind, the simulation did not
 - Gets much further in levels like Carmine Bullet, though it does not beat that one yet: one flight shows it the whole level, because orbs and teleports that turn it around no longer end that flight, and it hits speed portals on the same tick as a real run
 - After a mistake it goes on from the plan it had, also when that plan was not finished, and checks long plans in the game earlier
 - Keeps enough ways open that can still open a gate far ahead
 - **Path in the editor**: the level editor shows where the loaded macro flies, both players, with every click. It is saved with the macro. The menu opens in the editor too, from its pause menu
-- Finds out which TPS a level needs before it starts flying: the one named in the description, or it tries the level in its simulation and goes up to 480 or 960 when there is no way through
+- Finds out which TPS a level needs before it starts flying: the one named in the description, or it tries the level in its simulation, and when there is no way through it measures the lowest rate that fits a click into that gap (up to 960)
 - Fixed the bot still running after you left the level with the Edit button: the next level or the next run started broken
 - Fixed a crash of the game itself, when a trigger or another mod sends an object to an impossible position
 - Fixed: a solved macro was lost when you left while it was being shortened, the raised TPS stayed after quitting, and Play blocked the buttons in another level

@@ -61,13 +61,8 @@ struct Macro {
 };
 
 inline constexpr double kMaxTps = 1000000;
-inline constexpr std::array<double, 11> kTiers{240, 360, 480, 720, 960, 2400, 4800, 10000, 24000, 48000, 100000};
-inline constexpr int kGapTiers = 5; // gaps alone never go over 960, more has to be named or needed
-
-inline double nextTier(double tps) {
-    for (double t : kTiers) if (t > tps) return t;
-    return tps;
-}
+// the games own rate. slower ones change its physics. gaps alone never go over the other one, more has to be named or needed
+inline constexpr double kLeastTps = 240, kGapTps = 960;
 
 // "verified on 360fps" -> 360, "[100,000 TPS]" and "100k tps" -> 100000. 0 = nothing found
 inline double tpsFromText(std::string const& text) {
@@ -101,12 +96,10 @@ inline float tightestClearance(std::vector<Span> spans) {
 // lowest tps where you move at most half of the tightest gap per tick.
 // skips the tightest 3% (at least 2), or one random deco block decides everything
 inline double tpsForClearances(std::vector<float> rooms, float speed) {
-    if (rooms.size() < 3) return kTiers.front();
+    if (rooms.size() < 3) return kLeastTps;
     auto nth = rooms.begin() + std::max<size_t>(2, rooms.size() * 3 / 100);
     std::nth_element(rooms.begin(), nth, rooms.end());
-    double need = 2.0 * speed / *nth;
-    for (int i = 0; i < kGapTiers; i++) if (kTiers[i] >= need) return kTiers[i];
-    return kTiers[kGapTiers - 1];
+    return std::clamp(std::ceil(2.0 * speed / *nth), kLeastTps, kGapTps);
 }
 
 // random clicking after the cut. always starts with a flip, then either does nothing or keeps flipping, from every tick

@@ -1650,9 +1650,11 @@ public:
 
     // goes on top of p1s button (shifted by one for p2): two more changes inside of the same tick. first click uses up the orb,
     // the next one takes another orb or jumps. press + release = flips gravity without the dash
-    static constexpr uint8_t kAgain = 4;
+    static constexpr uint8_t kAgain = 4, kTwice = 16; // twice: four more changes, both: six
+    static int extra(uint8_t hold, int i) { return (hold >> i & kAgain) / kAgain + (hold >> i & kTwice) / kTwice * 2; } // how many more times player `i` presses it
+    // how often that makes sense: once for each orb, so two that are stacked and the jump after them fit in one tick.
     // robot hops super low if you let go right away
-    static bool canAgain(Player const& p) { return p.rings[0] || (p.mode == Robot && p.ground); }
+    static int canAgain(Player const& p) { return std::max<int>(std::min<int>(3, static_cast<int>(p.rings.size() - std::count(p.rings.begin(), p.rings.end(), 0u))), p.mode == Robot && p.ground); }
 
     // who cant click right now
     uint8_t locked() const {
@@ -1663,7 +1665,7 @@ public:
     uint8_t allowed(uint8_t hold) const {
         uint8_t const off = locked();
         if (!w.two) return off == 3 || (off & 1 && !s.dual) ? 0 : hold;
-        for (int i : {0, 1}) if (off >> i & 1) hold &= ~((1 | kAgain) << i);
+        for (int i : {0, 1}) if (off >> i & 1) hold &= ~((1 | kAgain | kTwice) << i);
         return hold;
     }
 
@@ -1692,7 +1694,7 @@ public:
         if (off) for (int i = 0; i < 1 + s.dual; i++) if ((only < 0 || only == i) && off >> i & 1 && s.p[i].held) click(s.p[i], i, false);
         if (changed || hold & ~3) for (int i = 0; i < 1 + s.dual; i++) if ((only < 0 || only == i) && !(off >> i & 1)) {
             int const k = w.two ? i : 0;
-            for (int n = (changed >> k & 1) + (hold & kAgain << k ? 2 : 0); n-- > 0;) click(s.p[i], i, (hold >> k ^ n) & 1);
+            for (int n = (changed >> k & 1) + 2 * extra(hold, k); n-- > 0;) click(s.p[i], i, (hold >> k ^ n) & 1);
         }
         bool const dual = s.dual;
         if (dual) s.p[1].owed = s.p[0].owed, s.p[1].owedNow = s.p[0].owedNow; // the game has it so

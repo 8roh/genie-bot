@@ -237,6 +237,19 @@ static void rules() {
     sim::Sim(w, s).tick(1);
     CHECK(s.p[0].dashing);
 
+    // two black orbs on each other push a ufo down, only a third click in the same tick makes it jump instead
+    for (int i : {1, 2}) w.objects[i].type = sim::BlackOrb, w.objects[i].flags = sim::Again, w.objects[i].x = w.objects[i].lastX = 100, w.objects[i].box = {82, 232, 118, 268};
+    w.rects = {w.objects[1].box, w.objects[2].box};
+    auto speed = [&](uint8_t clicks) {
+        sim::State ufo;
+        ufo.p[0].mode = sim::Ufo, ufo.p[0].x = 100, ufo.p[0].y = 250, ufo.p[0].released = true;
+        sim::Sim(w, ufo).tick(0);
+        CHECK(sim::Sim::canAgain(ufo.p[0]) == 2);
+        sim::Sim(w, ufo).tick(clicks);
+        return ufo.p[0].vy;
+    };
+    CHECK(speed(1) < 0 && speed(1 | sim::Sim::kAgain) < 0 && speed(1 | sim::Sim::kTwice) > 0);
+
     // a spider that jumps by a click hits the moving block that was over it a tick ago
     sim::World lane;
     lane.objects.resize(2);
@@ -249,6 +262,35 @@ static void rules() {
     spider.p[0].mode = sim::Spider, spider.p[0].x = 100, spider.p[0].y = 103.5f, spider.p[0].ground = spider.p[0].ground2 = true;
     sim::Sim(lane, spider).tick(1);
     CHECK(spider.p[0].down && std::abs(spider.p[0].y - 286.5f) < 1);
+}
+
+// A wave goes up or down 1.3 units in every tick, so at some heights a tight gap can not be reached at 240.
+static void rate() {
+    auto least = [](float at, float room) {
+        sim::World w;
+        w.objects.resize(3), w.end = 1000;
+        w.heights.assign(12, {300});
+        for (int i : {1, 2}) {
+            auto& o = w.objects[i];
+            float const y = i == 1 ? at - 5 - room / 2 - 300 : at + 5 + room / 2 + 300;
+            o.id = i, o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = o.lastY = 300, o.box = {199, y - 300, 201, y + 300};
+        }
+        w.nearby = {1, 2}, w.rects = {w.objects[1].box, w.objects[2].box}, w.ids = {1, 2};
+        for (int t = 0; t < 300; t++) w.frames.push_back({.hazards = 2, .x = t * 1.2983f});
+        sim::State s;
+        s.freeCamera = true;
+        s.p[0].mode = sim::Wave, s.p[0].y = 300, s.p[0].speed = .9f;
+        auto const twice = sim::resampled(w, 10, 110, 2.5);
+        CHECK(twice.ticks() == 250 && std::abs(twice.frames[5].x - w.frames[12].x) < .01f && std::abs(twice.frames[7].dt - .1f) < 1e-5f);
+        std::atomic<bool> const stop = false;
+        return sim::leastTps(w, s, 250, 240, 960, {.threads = 2, .width = 64}, stop);
+    };
+    CHECK(least(300, 20) == 240);
+    double low = 1e9, high = 0;
+    for (float at : {300.f, 300.6f, 301.3f, 301.9f}) { double const tps = least(at, 2); low = std::min(low, tps), high = std::max(high, tps); }
+    std::printf("tight gap: %.0f to %.0f tps\n", low, high);
+    CHECK(low == 240 && high > 240 && high < 700);
+    CHECK(least(300, -1) == 0); // no rate helps there
 }
 
 // A spike in the way that only goes away after a click on an orb long before.
@@ -364,6 +406,7 @@ int main() {
     triggers();
     mirrored();
     rules();
+    rate();
     gate();
     above();
     Macro m;
@@ -388,13 +431,12 @@ int main() {
     CHECK(tightestClearance({{0, 100}, {20, 30}, {105, 110}}) < 0); // nested spans, gap too small to enter
     CHECK(tpsForClearances({}, 311) == 240);
     CHECK(tpsForClearances({20, 20, 20}, 311) == 240);
-    CHECK(tpsForClearances({.3f, 2, 2, 20}, 311) == 360); // one outlier ignored
+    CHECK(tpsForClearances({.3f, 2, 2, 20}, 311) == 311); // one outlier ignored
     CHECK(tpsForClearances({.3f, .3f, .3f}, 576) == 960);
     std::vector<float> loose(1000, 20.f); for (int i = 0; i < 25; i++) loose[i] = .3f;
     CHECK(tpsForClearances(loose, 576) == 240); // 2.5% decoration noise ignored
     for (int i = 0; i < 100; i++) loose[i] = 2.f;
-    CHECK(tpsForClearances(loose, 311) == 360); // 10% tight gaps count
-    CHECK(nextTier(240) == 360 && nextTier(960) == 2400 && nextTier(100000) == 100000 && nextTier(300) == 360);
+    CHECK(tpsForClearances(loose, 311) == 311); // 10% tight gaps count
 
     std::mt19937 rng(1);
     Schedule s;
