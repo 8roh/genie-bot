@@ -9,7 +9,10 @@
 - After a mistake it goes on from the plan it had, also when that plan was not finished, and checks long plans in the game earlier
 - Keeps enough ways open that can still open a gate far ahead
 - **Path in the editor**: the level editor shows where the loaded macro flies, both players, with every click. It is saved with the macro. The menu opens in the editor too, from its pause menu
-- Finds out which TPS a level needs before it starts flying: the one named in the description, or it tries the level in its simulation, and when there is no way through it measures the lowest rate that fits a click into that gap (up to 960)
+- Finds out which TPS a level needs before it starts flying: the one named in the description, or it tries the level in its simulation, and when there is no way through it measures the lowest rate that fits a click into that gap
+- **No TPS cap** for the Pathfinder: at tiny gaps it goes as high as it has to, up to the game's own 1,000,000. It aims at the middle of the gap with every tick there is
+- The smooth camera shows both players in duals, each with an icon and a line of its own
+- The mod 8ro's Editor Utils can send you from the editor straight into a Pathfinder run
 - Fixed the bot still running after you left the level with the Edit button: the next level or the next run started broken
 - Fixed a crash of the game itself, when a trigger or another mod sends an object to an impossible position
 - Fixed: a solved macro was lost when you left while it was being shortened, the raised TPS stayed after quitting, and Play blocked the buttons in another level

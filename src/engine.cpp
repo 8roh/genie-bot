@@ -90,7 +90,8 @@ struct State {
 
 struct Dot : CCPoint { // of a drawn path
     bool dash = false;
-    Dot(CCPoint const& p, bool dash = false) : CCPoint(p), dash(dash) {}
+    std::optional<CCPoint> second; // the other player, in dual parts
+    Dot(CCPoint const& p, bool dash = false, std::optional<CCPoint> second = {}) : CCPoint(p), dash(dash), second(second) {}
 };
 
 // inputs since the last state. routes that split later share the start so this doesnt eat all the ram
@@ -404,6 +405,7 @@ static CCDrawNode* s_draw = nullptr;
 static PlayerObject* s_ghost = nullptr;
 static PlayerObject* s_ghost2 = nullptr; // for dual parts
 static PlayerObject* s_icon = nullptr;  // what is seen of the player during the search
+static PlayerObject* s_icon2 = nullptr; // and of the second one
 static CCDrawNode* s_glow = nullptr;
 static std::vector<Ref<CCNode>> s_hidden; // particles, until the search is over
 static bool s_ghostDead = false;
@@ -632,12 +634,17 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (a.head.isZero() || std::abs(goal.x - a.head.x) > 900) a.head = goal;
         a.head = a.head + (goal - a.head) * (1 - std::exp(-dt * 8));
         size_t end = best.size();
-        if (!a.trimming) { // on the line, not beside it
+        std::optional<CCPoint> other; // the second player
+        if (a.trimming) other = second();
+        else { // on the line, not beside it
             size_t i = best.size() - 1;
             while (i > 1 && best[i - 1].x > a.head.x) i--;
             end = i + 1;
             float const span = best[i].x - best[i - 1].x;
-            if (span > 0 && span < 90) a.head.y = best[i - 1].y + (best[i].y - best[i - 1].y) * std::clamp((a.head.x - best[i - 1].x) / span, 0.f, 1.f);
+            float const part = span > 0 && span < 90 ? std::clamp((a.head.x - best[i - 1].x) / span, 0.f, 1.f) : 1;
+            if (span > 0 && span < 90) a.head.y = best[i - 1].y + (best[i].y - best[i - 1].y) * part;
+            other = best[i].second;
+            if (auto const& was = best[i - 1].second; other && was && was->getDistance(*other) < 90) other = *was + (*other - *was) * part;
         }
 
         if (g.highlights && !a.trimming && !a.verifying) { // what comes next
@@ -680,18 +687,36 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 star(best[i] + CCPoint::forAngle(angle) * ((4 + 12 * t) * thin), 3.5f * (1 - t) + 1, warm, 1 - t, angle);
             }
         }
+        if (other) {
+            std::vector<Dot> two;
+            for (size_t i = from; i < end; i++) if (best[i].second) two.push_back(*best[i].second);
+            if (!a.trimming && !two.empty()) two.back() = *other;
+            auto const soft = [&](size_t i) { return std::clamp((two[i].x - tail) / reach, 0.f, 1.f); };
+            line(s_glow, two, 0, two.size(), [&](size_t) { return 4.f * size; }, [&](size_t) { return g.failedColor; }, [&](size_t i) { return .14f * glow * soft(i); });
+            line(s_draw, two, 0, two.size(), [&](size_t) { return 1.1f * size; }, [&](size_t) { return g.failedColor; }, [&](size_t i) { return .9f * soft(i); });
+        }
         // little spark at the tip
         float const beat = .5f + .5f * std::sin(time * 6);
         for (float radius : {20.f, 13.f, 7.f}) s_glow->drawCircle(a.head, (radius + 3 * beat) * thin, tint(main, .1f * glow), 0, {0, 0, 0, 0}, 40);
         star(a.head, 21 + 6 * beat, mix(warm, white, .5f), .55f + .3f * beat, time * .5f);
         ring(a.head, (15 + 14 * std::fmod(time / 1.3f, 1.f)) * thin, 1.1f, main, .55f * std::pow(1 - std::fmod(time / 1.3f, 1.f), 2.f));
-        if (std::exchange(a.improved, false) || a.trimming || a.verifying) {
+        bool const changed = std::exchange(a.improved, false) || a.trimming || a.verifying;
+        if (changed) {
             s_icon->copyAttributes(m_player1);
             s_icon->setRotation(m_player1->getRotation());
             s_icon->setScale(m_player1->getScale());
         }
         s_icon->setVisible(true);
         static_cast<CCNode*>(s_icon)->setPosition(a.head);
+        if (other && m_player2 && (changed || !s_icon2->isVisible())) {
+            s_icon2->copyAttributes(m_player2);
+            s_icon2->setRotation(m_player2->getRotation());
+            s_icon2->setScale(m_player2->getScale());
+            s_icon2->setColor(m_player2->m_playerColor1);
+            s_icon2->setSecondColor(m_player2->m_playerColor2);
+        }
+        s_icon2->setVisible(other.has_value());
+        if (other) static_cast<CCNode*>(s_icon2)->setPosition(*other);
     }
 
     // runs exactly n ticks
@@ -1214,8 +1239,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (a.plans) *std::exchange(a.plans, nullptr) = std::move(found);
     }
 
+    std::optional<CCPoint> second() { return m_gameState.m_isDualMode && m_player2 ? std::optional(where(m_player2)) : std::nullopt; }
     void autoTick(int f) {
-        if (f % (4 * traceStep()) == 0) a.path.push_back({where(m_player1), m_player1->m_isDashing});
+        if (f % (4 * traceStep()) == 0) a.path.push_back({where(m_player1), m_player1->m_isDashing, second()});
         if (auto portal = m_gameState.m_lastActivatedPortal1) {
             a.planner.known[portal] = {getMinPortalY(), getMaxPortalY()};
         }
@@ -2121,7 +2147,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                     autoStats.best = percent;
                     a.furthest = camera();
                     a.gold = a.path;
-                    a.gold.push_back({m_player1->m_position, m_player1->m_isDashing});
+                    a.gold.push_back({m_player1->m_position, m_player1->m_isDashing, second()});
                     a.improved = true;
                     a.furthestInputs = g.macro.inputs;
                     if (g.autoCamera && t0 - a.lookedAt > std::chrono::milliseconds(50)) {
@@ -2367,7 +2393,7 @@ static void endAuto() {
 struct $modify(GeniePlay, PlayLayer) {
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
-        for (auto ghost : {&s_ghost, &s_ghost2, &s_icon}) {
+        for (auto ghost : {&s_ghost, &s_ghost2, &s_icon, &s_icon2}) {
             *ghost = PlayerObject::create(1, 1, this, this, true);
             (*ghost)->setVisible(false);
             (*ghost)->setID("trajectory-ghost"_spr);
@@ -2382,7 +2408,8 @@ struct $modify(GeniePlay, PlayLayer) {
         s_draw->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
         s_draw->setID("trajectory"_spr);
         s_icon->setID("search-icon"_spr);
-        s_icon->setZOrder(1001);
+        s_icon2->setID("search-icon-2"_spr);
+        for (auto icon : {s_icon, s_icon2}) icon->setZOrder(1001);
         if (g.mode == Mode::Record && g.overdub < 0) setMode(Mode::Record); // new level: new macro and rate
     }
 
@@ -2395,7 +2422,7 @@ struct $modify(GeniePlay, PlayLayer) {
             endAuto();
         }
         a = AutoBot{};
-        s_ghost = s_ghost2 = s_icon = nullptr;
+        s_ghost = s_ghost2 = s_icon = s_icon2 = nullptr;
         s_draw = s_glow = nullptr;
         s_hidden.clear();
     }
@@ -2582,7 +2609,7 @@ void setMode(Mode mode) {
             p->setVisible(p == pl->m_player1);
             for (CCNode* trail : {static_cast<CCNode*>(p->m_regularTrail), static_cast<CCNode*>(p->m_shipStreak), static_cast<CCNode*>(p->m_waveTrail)}) if (trail) trail->setVisible(true);
         }
-        s_icon->setVisible(false);
+        for (auto icon : {s_icon, s_icon2}) icon->setVisible(false);
         s_draw->clear();
         s_glow->clear();
     }
