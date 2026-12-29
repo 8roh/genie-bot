@@ -6,12 +6,16 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <queue>
 #include <thread>
 #include <bit>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace genie::sim {
 
@@ -44,7 +48,7 @@ class Solver {
 public:
     enum Result { Running, Solved, Failed };
     using Path = std::vector<std::array<float, 6>>; // x, y and speed up of both players before every tick
-    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ };
+    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ std::vector<uint8_t> old; /* like `rest`, but by tick and for glide() */ std::array<std::vector<float>, 2> aims; /* what steered() said about it */ };
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
@@ -70,7 +74,11 @@ public:
     int width() const { return widthNow.load(); }
     bool sealed(int gate) const { return !w->gates[gate].must && closedAt[gate] > 0 && closedAt[gate] + 3 >= survived / kTicks; } // it got no further than there
     std::vector<uint8_t> const& route() const { return found; } // buttons by frame, see State::hold, only when it is not running any more
+    // by player and frame: the height it was steered to, -1 = nowhere. a bit off the way the buttons are worth nothing, but these still are
+    std::array<std::vector<float>, 2> const& steered() const { return aims; }
+    bool gliding() const { return busy.load(); } // see glide(), says nothing about how far it is
     std::vector<uint8_t> inputs() const { // and by tick
+        if (!glided.empty()) return glided;
         if (w->sub == 1) return found;
         std::vector<uint8_t> out;
         out.reserve(found.size() * w->sub);
@@ -217,6 +225,9 @@ private:
     std::atomic<long long> simulated{0};
     std::vector<uint8_t> closed = std::vector<uint8_t>(1 << 22); // see cell()
     std::atomic<int> returns{0}, widthNow{0};
+    std::atomic<bool> busy{false};
+    std::vector<uint8_t> glided; // buttons by tick
+    std::array<std::vector<float>, 2> aims;
     std::array<std::atomic<int>, 4> closedAt{}; // the last step in which someone met this gate too early
     std::array<std::vector<uint8_t>, 4> ahead;  // see World::ahead
     std::array<int, 4> gateAt{};                // the last tick next to it
@@ -448,6 +459,221 @@ private:
         all.resize(to);
     }
 
+    // == Levels for two with gaps that take more than 1000 TPS
+    // The beam picks a gap to aim at in every frame, swings between two of them and hits what is in the middle. This keeps the one it aims at until
+    // it chooses another one, deepest first: the first player alone, and then the second one next to it, because a speed portal counts for both.
+    struct Way { std::unique_ptr<State> s; float goal; int from, frame; uint8_t way; float y = 0; int kind = 0; /* gamemode, size and gravity */ float off = -1; /* how far the first player is away, -1 = that one is another gamemode */ bool tried = false; /* just what `old` does */ }; // goal < 0: holds the buttons in `way`, or those of `old` (way 1 = since the start)
+    static constexpr float kHold = -1, kOld = -2, kSame = -3; // = goes to the first player and then does the same
+    struct Plan { std::vector<uint8_t> ticks; std::vector<float> aims; /* by frame, see steered() */ };
+    struct Flown { Plan plan; int frames = 0; float x = 0; bool solved = false; };
+    // `step` frames of player `k`, `other` = all buttons of the other one. false = dead
+    bool fly(State& s, int k, int only, Way const& how, int frame, int step, std::vector<uint8_t> const& other, Plan const& old, Plan* out, bool* tight = nullptr) const {
+        uint8_t const mine = static_cast<uint8_t>(0b01010101 << k);
+        int ticks = 0;
+        for (int t = 0; t < step * w->sub && !s.dead && !arrived(s); t++) {
+            size_t const now = static_cast<size_t>(frame) + t / w->sub, at = static_cast<size_t>(frame) * w->sub + t;
+            bool const again = how.goal == kOld, same = how.goal == kSame;
+            auto const& theirs = same ? aims[0] : old.aims;
+            float goal = !again && !same ? how.goal : now < theirs.size() ? theirs[now] : kHold;
+            if (same && goal < 0 && (s.p[0].down != s.p[1].down || std::abs(s.p[0].y - s.p[1].y) > 1)) goal = s.p[0].y;
+            uint8_t hold = at < other.size() ? other[at] & ~mine : 0;
+            if (goal >= 0) hold = steer(s, k, goal, hold, k, ticks); // alone, thats twice as fast
+            else if (again) hold |= at < old.ticks.size() ? old.ticks[at] & mine : 0;
+            else if (same) hold |= hold << 1;
+            else hold |= (t ? how.way & 1 : how.way) << k;
+            Sim sim(*w, s);
+            if (tight) sim.graze = .03f; // the game rounds a bit differently, and that is all it takes to touch it there
+            hold = sim.allowed(hold);
+            sim.tick(hold, only);
+            if (tight) *tight |= sim.grazed;
+            if (!out) continue;
+            out->ticks.push_back(hold & mine);
+            if (t % w->sub == 0) out->aims.push_back(goal);
+        }
+        return !s.dead;
+    }
+    bool arrived(State const& s) const { return s.done || s.frame >= std::min(o.until, w->ticks() - 1); }
+    Flown glide(int k, int only, std::vector<uint8_t> const& other, Plan const& old, bool patient, int step, int until, std::atomic<bool>& enough) {
+        using Clock = std::chrono::steady_clock;
+        std::vector<Way> all;
+        auto shallow = [&](int a, int b) { return all[a].frame != all[b].frame ? all[a].frame < all[b].frame : a < b; };
+        std::priority_queue<int, std::vector<int>, decltype(shallow)> open(shallow);
+        std::map<int, std::vector<int>> later; // by frame: those it did not get to in the last dive
+        std::minstd_rand random(step);
+        std::unordered_set<uint64_t> seen;
+        std::unordered_map<uint64_t, int> crowd; // how often it went on from there, by lane, and by gamemode in a longer part
+        auto lane = [](Way const& a) { return static_cast<uint64_t>(a.frame / 32) << 32 | static_cast<uint32_t>(std::floor(a.y / 15)) << 8 | a.kind; };
+        auto form = [](Way const& a) { return static_cast<uint64_t>(a.frame / 128) << 32 | 1ull << 63 | a.kind; };
+        auto count = [&](uint64_t key) { auto const c = crowd.find(key); return c == crowd.end() ? 0 : c->second; };
+        int best = 0, deepest = 0, back = 32, join = -1; // deepest = in this dive, join = tries to get to the first player from there
+        auto grew = Clock::now(), dived = grew;
+        auto s0 = std::make_unique<State>(first);
+        s0->dead = s0->done = false;
+        all.push_back({std::move(s0), kHold, -1, 0, 0});
+        open.push(0);
+        auto add = [&](Way next) {
+            int const at = static_cast<int>(all.size());
+            auto& p = next.s->p[k];
+            next.y = p.y, next.kind = p.mode | p.down << 3 | p.mini << 4;
+            if (auto& other = next.s->p[0]; k && other.mode == p.mode && other.mini == p.mini) next.off = std::abs(other.y - p.y);
+            if (next.frame > deepest) deepest = next.frame, dived = Clock::now();
+            if (next.frame > all[best].frame) {
+                best = at, back = 32, grew = Clock::now();
+                if (float const x0 = first.p[0].x, x = x0 + (k * (w->end - x0) + p.x - x0) / 2; x > furthest) furthest = x; // each player is one half
+            }
+            all.push_back(std::move(next));
+            open.push(at);
+        };
+        bool solved = false;
+        while ((!open.empty() || !later.empty()) && !stopping && !enough && all.size() < 400000) {
+            if (Clock::now() - grew > std::chrono::seconds(patient ? std::clamp(all[best].frame / 160, 6, 90) : 6)) break; // early in a level its mostly the TPS, and flying it again with more is quicker
+            // Everything close to a wall can take ages when the mistake was further back, so it goes on from some earlier point, each time from further back
+            if (open.empty() || Clock::now() - dived > std::chrono::milliseconds(join < 0 ? 700 : 150)) {
+                for (; !open.empty(); open.pop()) later[all[open.top()].frame].push_back(open.top());
+                auto from = later.upper_bound(all[best].frame - back / 2 - static_cast<int>(random() % (back / 2)));
+                if (from != later.begin()) --from;
+                size_t pick = random() % from->second.size();
+                join = -1;
+                if (k && random() % 2) { // where that is the closest in the last 5 seconds, another spot every time
+                    float least = 1e9f;
+                    for (auto it = later.lower_bound(all[best].frame - 2400); it != later.end() && it->first < all[best].frame; ++it)
+                        for (size_t n = 0; n < it->second.size(); n++) if (auto const& to = all[it->second[n]]; to.off >= 0) if (float const way = to.off + 30 * count(~lane(to)); way < least) least = way, from = it, pick = n, join = it->second[n];
+                    if (join >= 0) crowd[~lane(all[join])]++;
+                }
+                if (join < 0 && random() % 4) { // mostly the lane it has been in the least. there are thousands of almost the same ones in the others
+                    auto least = std::pair{1 << 30, 0};
+                    for (auto it = later.lower_bound(all[best].frame - back); it != later.end() && it->first <= all[best].frame - back / 2; ++it)
+                        for (size_t n = 0; n < it->second.size(); n++) if (auto const& to = all[it->second[n]]; std::pair{count(form(to)), count(lane(to))} < least) least = {count(form(to)), count(lane(to))}, from = it, pick = n;
+                }
+                auto& those = from->second;
+                std::swap(those[pick], those.back());
+                open.push(those.back());
+                deepest = from->first, dived = Clock::now(), back = back > all[best].frame ? 32 : back * 2;
+                those.pop_back();
+                if (those.empty()) later.erase(from);
+            }
+            int const i = open.top();
+            open.pop();
+            if (bool const same = !i || (all[i].goal == kOld && all[i].way); same && !all[i].tried && static_cast<size_t>(all[i].frame) * w->sub < old.ticks.size()) {
+                // the way it had is still good where nothing is different, so first right to the end of that, and what else there is on it later
+                all[i].tried = true;
+                Way next{std::make_unique<State>(*all[i].s), kOld, i, all[i].frame + step, 1};
+                bool tight = false;
+                bool const lives = fly(*next.s, k, only, next, all[i].frame, step, other, old, nullptr, &tight) && !blocked(*all[i].s, *next.s, only)
+                    && !(tight && std::any_of(w->mines.begin(), w->mines.end(), [&](auto& mine) { return mine.player == k && std::abs(mine.frame - next.s->frame) < 48; })); // it died there, so that was too close
+                simulated += step * w->sub;
+                if (!lives) { open.push(i); continue; }
+                later[all[i].frame].push_back(i);
+                add(std::move(next));
+                continue;
+            }
+            auto const s = std::move(all[i].s);
+            crowd[lane(all[i])]++, crowd[form(all[i])]++;
+            if ((solved = arrived(*s) || all[i].frame >= until)) { best = i; break; }
+            auto const& me = s->p[k];
+            std::vector<std::pair<float, uint8_t>> ways; // the last one is tried first
+            for (uint8_t way : {4, 5, 1, 0}) if (way < 4 || Sim::canAgain(me)) ways.push_back({kHold, way});
+            auto gs = goals(me);
+            std::sort(gs.y.begin(), gs.y.begin() + gs.n, [&](float a, float b) { return std::abs(a - me.y) > std::abs(b - me.y); });
+            for (size_t g = 0; g < gs.n; g++) if (gs.y[g] >= 0) ways.push_back({gs.y[g], 0}); // below 0 has a meaning
+            ways.push_back({all[i].goal >= 0 ? all[i].goal : me.y, 0}); // or stays there: aiming at the next gap already can push it against this one
+            if (i == join || all[i].goal == kSame) ways.push_back({kSame, 0});
+            else if (static_cast<size_t>(all[i].frame) * w->sub < old.ticks.size() && !all[i].tried) ways.push_back({kOld, 0});
+            std::array<std::vector<Way>, 2> next; // those with room, and those that almost touch something: only when there is nothing else
+            for (auto [goal, way] : ways) {
+                Way to{std::make_unique<State>(*s), goal, i, all[i].frame + step, way};
+                bool tight = false;
+                bool const lives = fly(*to.s, k, only, to, all[i].frame, step, other, old, nullptr, &tight);
+                simulated += step * w->sub;
+                if (lives && !blocked(*s, *to.s, only)) next[tight && goal != kSame].push_back(std::move(to));
+            }
+            std::array<size_t, 2> kept{};
+            for (int t : {0, 1}) for (auto& to : next[t]) {
+                auto& p = to.s->p[k];
+                uint64_t key = mix(mix(static_cast<uint64_t>(to.frame) << 8, p.mode | p.down << 3 | p.ground << 4 | p.held << 5 | p.mini << 6), std::llround(std::floor(p.y * 2)));
+                key = mix(mix(key, p.mode == Wave ? 0 : std::llround(std::floor(p.vy))), std::llround(to.goal >= 0 ? to.goal * 4 : to.goal));
+                if (seen.insert(key).second) std::swap(next[t][kept[t]++], to);
+            }
+            for (int t : {1, 0}) for (size_t n = 0; n < kept[t]; n++) add(std::move(next[t][n]));
+        }
+        Flown out;
+        out.solved = solved, out.frames = all[best].frame;
+        std::vector<int> chain;
+        for (int i = best; i > 0; i = all[i].from) chain.push_back(i);
+        State s = first;
+        s.dead = s.done = false;
+        for (auto i = chain.rbegin(); i != chain.rend(); ++i) fly(s, k, only, all[*i], all[all[*i].from].frame, step, other, old, &out.plan);
+        out.x = s.p[k].x;
+        if (solved) enough = true;
+        return out;
+    }
+    // goes on from there with the beam, as if that player was alone. glide() checks if that is true
+    Plan beamed(int k, std::vector<uint8_t> const& other, Plan plan, int back) {
+        auto solo = std::make_shared<World>(*w);
+        auto& ticks = plan.ticks;
+        ticks.resize(ticks.size() - std::min(ticks.size(), static_cast<size_t>(back * w->sub)));
+        plan.aims.resize(std::min(plan.aims.size(), ticks.size() / w->sub));
+        State s = first;
+        s.dead = s.done = false;
+        for (size_t t = 0; t < ticks.size(); t++) Sim(*w, s).tick(ticks[t] | (t < other.size() ? other[t] : 0), k ? -1 : 0);
+        if (k) {
+            s.p[0] = s.p[1], s.hold >>= 1;
+            for (size_t t = 0; t < solo->frames.size(); t++) solo->frames[t].locked = solo->seenBy(1)[std::min(t, solo->seenBy(1).size() - 1)].locked >> 1;
+        }
+        s.dual = solo->two = false;
+        Options alone;
+        alone.threads = o.threads, alone.width = o.width, alone.unit = o.unit, alone.many = true, alone.until = o.until, alone.onThread = o.onThread;
+        Solver beam(solo, s, alone);
+        auto grew = std::chrono::steady_clock::now();
+        for (int last = 0; beam.result() == Running && !stopping && std::chrono::steady_clock::now() - grew < std::chrono::seconds(3);) {
+            if (beam.lasted() > last) last = beam.lasted(), grew = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        beam.stop();
+        for (auto hold : beam.inputs()) ticks.push_back(static_cast<uint8_t>(hold << k));
+        return plan;
+    }
+    bool glide() {
+        std::vector<uint8_t> clicks;
+        int const all = 1 << 30;
+        int until = all; // or as far as the first one got
+        for (int k : {0, 1}) {
+            Flown way;
+            Plan old{o.old, o.aims[k]};
+            for (bool patient = false;;) {
+                // how long it waits before it chooses again: none is the best everywhere
+                // shortcut: when the second player kills the first one it does not solve that one again, needed once a level links them more than by speed
+                std::array<int, 4> const steps{4, 2, 3, 1};
+                std::array<Flown, 4> found;
+                std::atomic<bool> enough = false;
+                std::vector<std::thread> crew;
+                for (size_t i = 0; i < steps.size() && i < static_cast<size_t>(o.threads); i++) crew.emplace_back([&, i] {
+                    if (o.onThread) o.onThread();
+                    found[i] = glide(k, k ? -1 : 0, clicks, old, patient, steps[i], until, enough);
+                });
+                for (auto& t : crew) t.join();
+                auto& next = *std::max_element(found.begin(), found.end(), [](auto& a, auto& b) { return a.solved != b.solved ? b.solved : a.frames < b.frames; });
+                bool const further = next.frames > way.frames;
+                if (further || next.solved) way = std::move(next);
+                if (way.solved || stopping || (patient && !further)) break;
+                patient = true;
+                for (int back : {50, 400, 1500}) if (patient) { // it is better at cubes
+                    old = beamed(k, clicks, way.plan, back);
+                    patient = old.ticks.size() < way.plan.ticks.size() + 100 * w->sub;
+                }
+                if (patient) old = way.plan;
+            }
+            aims[k] = std::move(way.plan.aims);
+            if (!k) { clicks = std::move(way.plan.ticks), until = way.solved ? until : way.frames; continue; }
+            clicks.resize(std::min(clicks.size(), way.plan.ticks.size()));
+            for (size_t t = 0; t < clicks.size(); t++) clicks[t] |= way.plan.ticks[t];
+            glided = std::move(clicks);
+            furthest = way.x, survived = static_cast<int>(glided.size() / w->sub);
+            return way.solved && until == all;
+        }
+        return false;
+    }
+
     void run() {
         locals.resize(o.threads);
         std::vector<std::thread> crew;
@@ -466,7 +692,16 @@ private:
                 if (!--left) ready.notify_one();
             }
         });
-        auto const how = search();
+        busy = w->sub > 1 && w->two && first.dual;
+        auto how = busy && glide() ? Solved : Failed;
+        busy = false;
+        if (how != Solved && !stopping) {
+            int const alone = survived;
+            float const x = furthest;
+            how = search();
+            if (how == Solved || survived >= alone) glided.clear(), aims = {};
+            else survived = alone, furthest = x;
+        }
         {
             std::lock_guard lock(m);
             length = -1;

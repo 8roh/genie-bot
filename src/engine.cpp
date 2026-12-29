@@ -179,6 +179,8 @@ struct Pilot {
     bool hard = false;   // it was stuck before
     int same = 0, lostBefore = -9; // how often in a row it got lost at this very spot: then the old plan is no good
     std::vector<uint8_t> plan; // the last route that went all the way to the end
+    bool whole = false;  // the recording goes all the way to the end
+    std::array<std::vector<float>, 2> aims; // where the running one steers, see Solver::steered
     int closed = 0;      // block the lane that ends here, that many ticks before the wall. 0 = dont
     std::vector<sim::World::Shut> shuts; // where that led to the end
     int closings = 0;    // how many of those it tried at this wall
@@ -1688,6 +1690,11 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         auto const at = m_player1->getPosition();
         auto other = [&](PlayerObject* player, int i) { auto const at = player->getPosition(); return std::abs(p.want[t][i] - at.x) > .05f || std::abs(p.want[t][i + 1] - at.y) > .05f; };
         p.second = false;
+#ifdef GENIE_SELFTEST
+        if (static int told = -1; t < static_cast<int>(p.want.size()) && told != autoStats.tries) for (auto [player, i] : {std::pair{m_player1, 0}, {m_player2, 3}}) // where it begins to be different
+            if (player && (i == 0 || m_gameState.m_isDualMode)) if (float const y = player->getPositionY() - p.want[t][i + 1], x = player->getPositionX() - p.want[t][i]; std::abs(y) > .004f || std::abs(x) > .004f)
+                log::info("pilot: player {} starts to be different at tick {}, x {:.3f} ({:+.4f}) y {:.4f} ({:+.4f})", i ? 2 : 1, t, player->getPositionX(), x, player->getPositionY(), y), told = autoStats.tries;
+#endif
         bool const off = t < static_cast<int>(p.want.size()) && (other(m_player1, 0) || (m_gameState.m_isDualMode && (p.second = other(m_player2, 3))));
         if (a.died || over || off) {
             p.lost = t;
@@ -1736,9 +1743,16 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.lost = -1;
         p.x = 0, p.moved = 0, p.flightSeconds = 0;
         p.phase = Pilot::Fly;
+        autoStats.ahead = -1;
         autoStats.tries++;
     }
 
+    static void solverThread() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // the picture stays smooth
+        // windows runs those on slow cores at a low clock when you click into another window
+        THREAD_POWER_THROTTLING_STATE full{THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, 0};
+        SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &full, sizeof full);
+    }
     void pilotThink() {
         auto& p = a.pilot;
         auto it = std::prev(p.real.upper_bound(std::max(0, p.lost - p.back)));
@@ -1765,12 +1779,35 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         int const sub = p.world->sub;
         if (static_cast<int>(p.best.size()) > p.lost + 2 * g.tps) for (size_t t = 0; t < p.best.size(); t += sub) o.guide.push_back(p.best[t]); // it does not end right there
         if (p.from / sub < static_cast<int>(p.plan.size()) && p.same < 2) o.rest.assign(p.plan.begin() + p.from / sub, p.plan.end());
+        if (p.from < static_cast<int>(p.route.size()) && p.same < 2) {
+            o.old.assign(p.route.begin() + p.from, p.route.end());
+            for (int i : {0, 1}) if (p.from / sub < static_cast<int>(p.aims[i].size())) o.aims[i].assign(p.aims[i].begin() + p.from / sub, p.aims[i].end());
+        }
+#ifdef GENIE_SELFTEST
+        if (auto file = Mod::get()->getLaunchArgument("old"); file && p.route.empty()) { // the route.txt of an earlier run at the same rate
+            std::ifstream in(*file);
+            std::array<std::pair<int, bool>, 2> now{}; // clicks in this tick, held after it
+            int at = 0;
+            auto flush = [&](int to) {
+                for (; at < to; at++) {
+                    uint8_t hold = 0;
+                    for (int i : {0, 1}) {
+                        int const more = std::exchange(now[i].first, 0) / 2;
+                        hold |= static_cast<uint8_t>((now[i].second | (more & 1) * sim::Sim::kAgain | (more >> 1 & 1) * sim::Sim::kTwice | (more >> 2) * sim::Sim::kFour) << i);
+                    }
+                    o.old.push_back(hold);
+                }
+            };
+            for (int t, down, second; in.ignore(2) && in >> t >> down >> second; in.ignore()) flush(t), now[second].first++, now[second].second = down;
+            flush(at + 1);
+        }
+#endif
         o.unit = static_cast<float>(g.tps / sub / 240);
         if (sub > 1) o.width = 96; // each of them takes that many times longer
         o.few = !p.hard;
         o.aside = p.back >= 4 * g.tps; // the usual way first. always looking for others got stuck at 53 % of Carmine Bullet
         o.many = p.raised || p.cycles > 0 || p.back == static_cast<int>(2 * g.tps); // one try for each wall, or when nothing else worked. always was 59 instead of 77 % there
-        o.onThread = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }; // the picture stays smooth
+        o.onThread = solverThread;
         auto s = it->second;
         s.dead = false;
         p.solver = std::make_unique<sim::Solver>(p.world, s, o);
@@ -1796,7 +1833,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     void pilotRate(double least) {
         auto& p = a.pilot;
         bool const measured = least > g.tps;
-        double const before = std::exchange(g.tps, measured ? least : kGapTps /* everything below was measured */);
+        double const before = std::exchange(g.tps, measured ? least : g.tps < kGapTps ? kGapTps : kPairTps /* everything below was measured */);
         int const at = static_cast<int>(p.solver->reached() / m_levelLength * 100);
         g.macro.tps = g.tps;
         g.tpsReason = measured ? fmt::format("{:.0f}: the lowest that fits a click into the gap at {} %, {:.0f} was too slow", g.tps, at, before) : fmt::format("{:.0f}: stuck at {} % with {:.0f}", g.tps, at, before);
@@ -1882,8 +1919,10 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (p.phase == Pilot::Start) pilotFly(pl);
         if (p.phase == Pilot::Fly) {
             auto const began = std::chrono::steady_clock::now();
+            // millions of ticks to the end take minutes, and it knows the rest of the level already. not when it dies at the same spot again
+            auto keeps = [&] { return p.lost >= 0 && p.whole && p.world && p.world->sub > 1 && p.same < 2; };
             auto flying = [&] { // if it takes many flights, or each one takes long, just record the next 20 s
-                return !a.completed && m_player1->getPositionX() > -300 && g.frame < p.moved + 10 * g.tps && !((autoStats.tries > 8 || p.heavy) && p.lost >= 0 && g.frame > p.lost + 20 * g.tps);
+                return !a.completed && !keeps() && m_player1->getPositionX() > -300 && g.frame < p.moved + 10 * g.tps && !((autoStats.tries > 8 || p.heavy) && p.lost >= 0 && g.frame > p.lost + 20 * g.tps);
             };
             do {
                 runTicks(std::max(24, static_cast<int>(g.tps / 1000)));
@@ -1908,11 +1947,13 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 a.finishNow = true; // shortening would take longer than everything else, and the solver keeps clicks low anyway
                 return autoFinish(pl);
             }
+            bool const kept = keeps();
             a.tape.finish(a.completed);
             if (p.lost < 0) p.lost = std::prev(p.real.end())->first;
             if (p.lost > p.furthest + g.tps / 4) p.furthest = p.lost, p.rounds = p.cycles = 0;
             else if (++p.rounds > 30) return pilotEnd("does not get further");
-            auto const old = std::exchange(p.world, std::make_shared<sim::World>(std::move(a.tape.w)));
+            if (!kept) p.whole = a.completed;
+            auto const old = kept ? nullptr : std::exchange(p.world, std::make_shared<sim::World>(std::move(a.tape.w)));
             if (old && p.world->columns) { // teleports: the other recordings still know stuff
                 old->others.clear();
                 p.olds.insert(p.olds.begin(), old);
@@ -1962,6 +2003,11 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         auto const result = p.solver->result();
         autoStats.planTicks = p.ticks + p.solver->ticks();
         autoStats.ahead = std::min(100.f, p.solver->reached() / p.world->end * 100);
+        if (p.solver->gliding()) { // takes both players one by one, so there is no half a plan to fly
+            p.asked = p.grew = std::chrono::steady_clock::now();
+            std::this_thread::sleep_until(std::min(end, std::chrono::steady_clock::now() + std::chrono::milliseconds(4)));
+            return;
+        }
         double const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - p.asked).count();
         int const sub = p.world->sub, lasted = p.from + p.solver->lasted() * sub;
         if (lasted > p.lasted) p.lasted = lasted, p.reach = p.solver->reached(), p.grew = std::chrono::steady_clock::now();
@@ -1989,7 +2035,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             sim::Solver::Options o;
             o.threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, 24);
             o.many = true;
-            o.onThread = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
+            o.onThread = solverThread;
             p.probe = std::make_unique<Probe>();
             p.probe->thread = std::thread([world = p.world, s, close, wall, until = static_cast<int>((lasted + 3 * g.tps) / sub), past = static_cast<int>((lasted + .5 * g.tps) / sub), tps = g.tps, o, &probe = *p.probe] { probe.rate = sim::leastTps(*world, s, until, tps, kMaxTps, o, probe.stop, &close, past, &wall); });
             return;
@@ -2038,7 +2084,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             if (!pilotSwitch(p.solver->reached())) {
                 ++p.cycles;
                 // from the very start and still the same wall, twice: the jump probably doesnt exist at this rate
-                if (p.cycles > 1 && g.autoTps && g.tps < kGapTps) return pilotRate(0); // the measuring did not help either
+                if (p.cycles > 1 && g.autoTps && g.tps < (p.world->two ? kPairTps : kGapTps)) return pilotRate(0); // the measuring did not help either
                 if (p.cycles > 4) return pilotEnd("no way");
                 p.back = static_cast<int>(2 * g.tps); // start close to it again, every search goes differently
                 return pilotThink();
@@ -2049,6 +2095,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.route.insert(p.route.end(), way.begin(), way.end());
         p.plan.resize(p.from / sub);
         p.plan.insert(p.plan.end(), p.solver->route().begin(), p.solver->route().end()); // also half of a way, the next search goes on from its end
+        for (int i : {0, 1}) p.aims[i].resize(p.from / sub, -1.f), p.aims[i].insert(p.aims[i].end(), p.solver->steered()[i].begin(), p.solver->steered()[i].end());
         // where that ends up
         pilotWant(way);
         a.gold.clear();
@@ -2364,15 +2411,16 @@ static bool tooSoon(int& last, double perSecond) {
     last = g.frame;
     return false;
 }
-static int s_lastCircle = -1000000, s_lastEffect = -1000000;
+static int s_lastCircle = -1000000, s_lastEffect = -1000000, s_lastFlash = -1000000;
 struct $modify(RingObject) {
     void powerOnObject(int state) { if (!g.simulating) RingObject::powerOnObject(state); }
     void triggerActivated(float x) { if (!g.simulating) RingObject::triggerActivated(x); }
     void spawnCircle() { if (!g.simulating && g.mode != Mode::Auto && !tooSoon(s_lastCircle, 60)) RingObject::spawnCircle(); }
 };
 struct $modify(HardStreak) {
-    struct Fields { int last = -1000000; };
+    struct Fields { int last = -1000000, drawn = -1000000; };
     void addPoint(CCPoint p) { if (!g.simulating && g.mode != Mode::Auto && !tooSoon(m_fields->last, 480)) HardStreak::addPoint(p); } // grows with every flip
+    void updateStroke(float dt) { if (g.mode != Mode::Play || !tooSoon(m_fields->drawn, 480)) HardStreak::updateStroke(dt); } // every dash and orb redraws all of it
 };
 struct $modify(PlayerObject) {
     // we restore states in practice mode, gds auto checkpoints would get in the way
@@ -2393,6 +2441,21 @@ struct $modify(PlayerObject) {
     void playBumpEffect(int type, GameObject* o) { if (!quiet()) PlayerObject::playBumpEffect(type, o); }
     void incrementJumps() { if (!g.simulating && !g.cheated) PlayerObject::incrementJumps(); }
     void playSpiderDashEffect(CCPoint from, CCPoint to) { if (!quiet()) PlayerObject::playSpiderDashEffect(from, to); }
+    // an orb leaves a ring behind in the layer, and the start and end of a dash a flash. with thousands of clicks per second
+    // it sorted ten thousands of them in every frame
+    void flashless(auto call) {
+        auto const layer = m_gameLayer ? m_gameLayer->m_objectLayer : nullptr;
+        auto const before = layer && (g.simulating || g.mode == Mode::Auto || tooSoon(s_lastFlash, 60)) ? layer->getChildrenCount() : ~0u;
+        call();
+        while (layer && layer->getChildrenCount() > before) {
+            auto const last = static_cast<CCNode*>(layer->getChildren()->lastObject());
+            // the level keeps a list of the rings and goes through it on every tick, so they have to leave that one too
+            if (auto wave = typeinfo_cast<CCCircleWave*>(last); wave && wave->m_delegate) wave->m_delegate->circleWaveWillBeRemoved(wave);
+            layer->removeChild(last, true);
+        }
+    }
+    void ringJump(RingObject* o, bool skip) { flashless([&] { PlayerObject::ringJump(o, skip); }); }
+    void stopDashing() { flashless([&] { PlayerObject::stopDashing(); }); }
 };
 
 // == hooks: PlayLayer

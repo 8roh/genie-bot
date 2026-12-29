@@ -2,6 +2,7 @@
 #pragma once
 #include <Geode/loader/Mod.hpp>
 #include <bit>
+#include <functional>
 
 namespace genie::msgpack {
 
@@ -42,6 +43,7 @@ inline void pack(std::string& out, matjson::Value const& v) {
 // Files come from strangers, so every read checks what is left. Sets `bad` when something is off.
 struct Reader {
     std::string_view in;
+    std::function<void(matjson::Value const&)> input = {}; // gets the inputs one by one, millions of them as one value take gigabytes
     bool bad = false;
 
     uint64_t get(int bytes) {
@@ -66,7 +68,12 @@ struct Reader {
         auto v = matjson::Value::object();
         while (n-- && !bad) {
             auto const key = read(depth + 1);
-            v.set(key.asString().unwrapOr(""), read(depth + 1));
+            if (auto const t = in.empty() ? 0 : static_cast<uint8_t>(in[0]); input && !depth && key.asString().unwrapOr("") == "inputs" && ((t & 0xf0) == 0x90 || t == 0xdc || t == 0xdd)) {
+                get(1);
+                for (uint64_t k = t < 0xa0 ? t & 15 : get(t == 0xdc ? 2 : 4); k-- && !bad;) if (auto const i = read(depth + 2); !bad) input(i);
+                v.set("inputs", matjson::Value::array());
+            }
+            else v.set(key.asString().unwrapOr(""), read(depth + 1));
         }
         return v;
     }

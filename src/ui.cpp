@@ -127,12 +127,13 @@ static CCNode* switchSprite(bool on) {
     return node;
 }
 
-static std::string percentText(float percent) { return fmt::format("Pathfinder: {:.2f}%", percent); }
+// it plans before it flies, and in hard levels that takes minutes at 0 %
+static std::string percentText(float percent) { return autoStats.ahead >= 0 ? fmt::format("Planning: {:.1f}%", autoStats.ahead) : fmt::format("Pathfinder: {:.2f}%", percent); }
 static float autoPercent() { return autoStats.trimming ? 100.f : autoStats.best; } // solved: only shortening is left
 static std::string autoText() {
     if (autoStats.trimming) return fmt::format("Solved! Removing useless inputs, {} left", autoStats.inputs);
     if (autoStats.verifying) return "Checking the macro from 0%";
-    if (autoStats.ahead >= 0) return fmt::format("Planning on all cores: {:.1f}%, {:.0f}M steps", autoStats.ahead, autoStats.planTicks / 1e6);
+    if (autoStats.ahead >= 0) return fmt::format("Best flight {:.2f}%, {:.0f}M steps planned", autoStats.best, autoStats.planTicks / 1e6);
     return fmt::format("{} plans, {:.1f}M steps simulated, looking {:.1f} s back", autoStats.plans, autoStats.planTicks / 1e6, autoStats.lookback);
 }
 

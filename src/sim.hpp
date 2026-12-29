@@ -1511,7 +1511,13 @@ class Sim {
             }
         }
         for (uint32_t i = hazards; i < end; i++) {
-            if (!touches(i)) continue;
+            if (!touches(i)) {
+                if (graze > 0 && !grazed) if (auto const& r = rects[i]; Rect{r.x0 - graze, r.y0 - graze, r.x1 + graze, r.y1 + graze}.touches(me)) {
+                    auto& o = object(i);
+                    grazed = o.radius <= 0 && !o.is(Turned) && reachable(o) && !opened(o); // shortcut: just straight spikes, turned ones and saws once those kill somebody the same way
+                }
+                continue;
+            }
             auto& o = object(i);
             if (!reachable(o) || (o.radius > 0 && !inCircle(p, o)) || !turnedHit(p, o) || opened(o)) continue;
             return die(&o);
@@ -1642,6 +1648,8 @@ public:
 
     size_t ringsOld = 0; // how many of the orbs it touched before this tick
     bool shared = false; // something happened that concerns both players
+    float graze = 0;     // looks for spikes that close too
+    bool grazed = false; // there was one
     int sealed = 0;      // the gate that was still closed, counted from 1
 
     // swap to a recording where p1 was here at this time, if this ones wasnt

@@ -63,6 +63,9 @@ struct Macro {
 inline constexpr double kMaxTps = 1000000;
 // the games own rate. slower ones change its physics. gaps alone never go over the other one, more has to be named or needed
 inline constexpr double kLeastTps = 240, kGapTps = 960;
+// the last guess in levels for two: the game rounds speeds to .001 in every tick, which bends the gravity more and more above 10,000. at this one it is exact,
+// and a bit higher (57,600) ships cannot take off any more
+inline constexpr double kPairTps = 50880;
 
 // "verified on 360fps" -> 360, "[100,000 TPS]" and "100k tps" -> 100000. 0 = nothing found
 inline double tpsFromText(std::string const& text) {

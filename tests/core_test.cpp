@@ -349,6 +349,29 @@ static void rate() {
     std::printf("held in a gap: x %.0f, %.1fM ticks\n", held.reached(), held.ticks() / 1e6);
     CHECK(held.result() == sim::Solver::Solved);
     held.stop();
+    // two waves, each of them has a gap with .1 units of room in its lane. solved one after the other, and both live when they fly together
+    auto two = std::make_shared<sim::World>();
+    two->objects.resize(5), two->end = 1000, two->two = true;
+    two->heights.assign(12, {300});
+    for (int i = 1; i < 5; i++) {
+        auto& o = two->objects[i];
+        float const y = (i < 3 ? 200.7f : 400.3f) + (i % 2 ? -1 : 1) * (5.05f + 60);
+        o.id = i, o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = o.lastY = y, o.box = {195, y - 60, 215, y + 60};
+        two->nearby.push_back(i), two->rects.push_back(o.box), two->ids.push_back(i);
+    }
+    for (int t = 0; t < 300; t++) two->frames.push_back({.hazards = 4, .x = t * 1.2983f});
+    sim::State pair;
+    pair.freeCamera = pair.dual = true;
+    for (int i : {0, 1}) pair.p[i].mode = sim::Wave, pair.p[i].y = i ? 400.f : 200.f, pair.p[i].speed = .9f, pair.p[i].wide = 10;
+    int const sub = sim::subOf(24000);
+    auto const both = std::make_shared<sim::World const>(sim::resampled(*two, 0, 280, 24000. / sub / 240, sub));
+    sim::Solver lanes(both, pair, {.threads = 2, .width = 96, .many = true, .unit = 24000.f / sub / 240});
+    for (int i = 0; i < 4000 && lanes.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::printf("two lanes: x %.0f, %.1fM ticks\n", lanes.reached(), lanes.ticks() / 1e6);
+    CHECK(lanes.result() == sim::Solver::Solved && lanes.route().empty()); // not by the beam
+    lanes.stop();
+    for (auto hold : lanes.inputs()) if (!pair.dead) sim::Sim(*both, pair).tick(hold);
+    CHECK(!pair.dead && pair.p[0].x > 300 && pair.p[1].y > 300);
     double const tiny = least(300.6f, .05f); // way over what the search can try tick by tick
     std::printf("tiny gap: %.0f tps\n", tiny);
     CHECK(tiny > 2000 && tiny < 60000);

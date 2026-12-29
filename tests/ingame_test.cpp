@@ -494,6 +494,7 @@ struct $modify(CCScheduler) {
                     if (g.macro.inputs.empty()) finish("FAIL: no macro");
                 } else if (proof && !loadMacro(std::filesystem::path(*proof))) finish("FAIL: no macro");
                 g.speed = intArg("speed", 6);
+                if (Mod::get()->getLaunchFlag("profile")) s_profiler.start();
                 setMode(Mode::Play);
                 pl->resetLevel();
                 return;
@@ -506,7 +507,20 @@ struct $modify(CCScheduler) {
                 finish(fmt::format("PASS: got to x {:.0f} of {:.0f}, {} inputs", std::max(x, furthest), pl->m_levelLength, g.macro.inputs.size()));
             }
             furthest = std::max(furthest, x);
-            if (static int said = 0; proof && static_cast<int>(elapsed() / 5) != said) said = static_cast<int>(elapsed() / 5), log::info("proof: {:.0f} s, tick {}, x {:.0f}", elapsed(), g.frame, x);
+            if (static int said = 0; proof && static_cast<int>(elapsed() / 5) != said) {
+                said = static_cast<int>(elapsed() / 5);
+                log::info("proof: {:.0f} s, tick {}, x {:.0f}", elapsed(), g.frame, x);
+                std::function<void(CCNode*, int)> most = [&](CCNode* n, int depth) { // who collects children
+                    if (n->getChildrenCount() > 3000) log::info("  {} children in a {} at depth {}, object layer {}, last {} z {}", n->getChildrenCount(), typeid(*n).name(), depth, n == pl->m_objectLayer, typeid(*n->getChildren()->lastObject()).name(), static_cast<CCNode*>(n->getChildren()->lastObject())->getZOrder());
+                    if (depth < 5) for (auto c : CCArrayExt<CCNode*>(n->getChildren())) most(c, depth + 1);
+                };
+                most(pl, 0);
+                if (Mod::get()->getLaunchFlag("profile")) { // what those are
+                    std::map<std::string, int> kinds;
+                    for (auto c : CCArrayExt<CCNode*>(pl->m_objectLayer->getChildren())) kinds[fmt::format("{} z {} actions {}", typeid(*c).name(), c->getZOrder(), c->numberOfRunningActions())]++;
+                    for (auto& [kind, n] : kinds) if (n > 100) log::info("    {} x {}", n, kind);
+                }
+            }
             if (elapsed() > s_limit) finish(fmt::format("TIMEOUT at x {:.0f}", x));
             return;
         }
