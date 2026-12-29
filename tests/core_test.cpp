@@ -410,6 +410,35 @@ static void green() {
     }
 }
 
+// One small wave in a diagonal tunnel, half a unit higher than it has to be: up, and down. Slopes pull a wave in from one unit away
+static void diagonal() {
+    for (bool rises : {true, false}) for (float room : {.5f, -.1f}) {
+        sim::World w;
+        w.objects.resize(1), w.end = 1000, w.heights.assign(12, {300});
+        auto put = [&](uint8_t type, uint8_t slope, sim::Rect box) {
+            auto& o = w.objects.emplace_back();
+            o.id = static_cast<uint32_t>(w.ids.size() + 1), o.type = type, o.slope = slope, o.flags = sim::Extended | (slope && rises ? sim::Uphill : 0), o.box = box;
+            o.x = o.lastX = (box.x0 + box.x1) * .5f, o.y = o.lastY = (box.y0 + box.y1) * .5f;
+            w.ids.push_back(o.id), w.nearby.push_back(o.id), w.rects.push_back(type == sim::Slope ? box.scaled(2, 2) : box);
+        };
+        float const high = 6 * std::sqrt(2.f) + 1 + room;
+        auto low = [&](int i) { return rises ? 300.f + 30 * i : 360.f - 30 * i; }; // of each column
+        for (int i = 0; i < 3; i++) put(sim::Slope, rises ? 7 : 4, {200.f + 30 * i, low(i), 230.f + 30 * i, low(i) + 30}), put(sim::Slope, rises ? 6 : 5, {200.f + 30 * i, low(i) + high, 230.f + 30 * i, low(i) + high + 30});
+        for (int i = 0; i < 3; i++) put(sim::Solid, 0, {200.f + 30 * i, -900, 230.f + 30 * i, low(i)}), put(sim::Solid, 0, {200.f + 30 * i, low(i) + high + 30, 230.f + 30 * i, 1900});
+        for (int t = 0; t < 300; t++) w.frames.push_back({.others = 6, .solids = 6, .x = t * 1.2983f});
+        sim::State s;
+        s.freeCamera = true, s.height = 3000;
+        s.p[0].mode = sim::Wave, s.p[0].mini = true, s.p[0].wide = 6, s.p[0].y = 340, s.p[0].speed = .9f;
+        int const sub = sim::subOf(3600);
+        auto const fast = std::make_shared<sim::World const>(sim::resampled(w, 0, 298, 3600. / sub / 240, sub));
+        sim::Solver solver(fast, s, {.threads = 2, .width = 96, .many = true, .unit = 3600.f / sub / 240});
+        for (int i = 0; i < (room > 0 ? 2000 : 400) && solver.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        solver.stop();
+        std::printf("diagonal %s, room %.1f: x %.0f, %.1fM ticks\n", rises ? "up" : "down", room, solver.reached(), solver.ticks() / 1e6);
+        CHECK((solver.result() == sim::Solver::Solved) == (room > 0));
+    }
+}
+
 // A wave goes up or down 1.3 units in every tick, so at some heights a tight gap can not be reached at 240.
 static void rate() {
     auto least = [](float at, float room) {
@@ -577,7 +606,7 @@ static void rate() {
     for (int t = 0; t < steep->ticks(); t++) { auto& at = flight[t] = pair; at.p[0].x = at.p[1].x = steep->frames[t].x; }
     CHECK(sim::rateOfLevel(*steep, flight) == 0 && sim::rateOfLevel(*open, flight) == 0); // 3.6 units are enough for the usual ones
     auto narrow = *steep;
-    for (auto& o : narrow.objects) if (o.type == sim::Slope && o.top()) o.box.y0 -= 3, o.box.y1 -= 3;
+    for (auto& o : narrow.objects) if (o.type == sim::Slope && o.top()) o.box.y0 -= 2, o.box.y1 -= 2; // with 3 nothing gets through: slopes pull a wave in from one unit away
     double const whole = sim::rateOfLevel(narrow, flight);
     std::printf("whole level: %.0f tps\n", whole);
     CHECK(whole > 960 && whole < 20000);
@@ -749,6 +778,7 @@ int main() {
     rules();
     cleanup();
     green();
+    diagonal();
     rate();
     gate();
     above();

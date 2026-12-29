@@ -96,15 +96,20 @@ public:
         Driven d;
         bool const both = w->two && s.dual;
         float goal[2]{};
+        bool tunnel[2]{};
         s.aimed = 0;
         for (int k = 0; k < 1 + both; k++) if (way >> k & kAim) {
-            auto const all = goals(s.p[k]);
+            auto const all = goals(s.p[k], true);
             size_t const which = (way >> k & 1) | (way >> k & 4) / 2 | (way >> k & 16) / 4;
-            goal[k] = which < all.n ? all.y[which] : s.p[k].y;
+            goal[k] = which < all.n ? all.y[which] : s.p[k].y, tunnel[k] = which == all.tunnel;
         }
         for (int t = 0; t < w->sub && !s.dead && !s.done; t++) {
             uint8_t hold = 0;
             for (int k = 0; k < 2; k++) if (!(way >> k & kAim)) hold |= way & (t ? 1 : 1 | Sim::kAgain | Sim::kTwice) << k;
+            for (int k = 0; k < 1 + both; k++) if (tunnel[k]) { // it is somewhere else in every tick, and where it will be after this one counts
+                auto& p = s.p[k];
+                if (float const y = along(p, .5f, static_cast<float>(p.speed * speedOf(p.speed).x * w->frames[0].dt)); y >= 0) goal[k] = y;
+            }
             for (int k = 0; k < 1 + both; k++) if (way >> k & kAim && (only < 0 || only == k)) hold = steer(s, k, goal[k], hold, both ? k : only, d.ticks); // alone, what kills the other one says nothing
             Sim sim(*w, s);
             hold = sim.allowed(hold);
@@ -122,7 +127,7 @@ public:
         sim.tick(way, only);
         return {sim.shared, sim.sealed, 1};
     }
-    struct Goals { std::array<float, 8> y; size_t n = 0; };
+    struct Goals { std::array<float, 8> y; size_t n = 0, tunnel = 8; /* that one is not a height but the way through a tunnel, see along() */ };
     // The same way with fewer clicks. The search presses at random where it makes no difference, a cube in the air for example or a wave in a wide lane, and
     // most of that is on the player who has nothing to do. Tries it without some of them, and with several short holds as a long one: a wave ends
     // at the same height then. It has to be back on its way after that, or `end` = the way gets to the end, still get there, through the same portals.
@@ -191,7 +196,7 @@ public:
         return now.done == then.done ? way : before;
     }
     // the middle of the gaps ahead: the four nearest, and the four tightest a bit further on, those have to be aimed at early
-    Goals goals(Player const& p) const {
+    Goals goals(Player const& p, bool tunnels = false) const {
         Goals g;
         if (!p.flies() && p.mode != Cube) return g;
         int const dir = p.left ? -1 : 1, at = static_cast<int>((p.x - dir * (p.side() * .5f + 1)) / kColumn); // the one that its back is still in
@@ -207,6 +212,7 @@ public:
                 worse[k] = by, g.y[from + k] = y;
             }
         }
+        if (float const y = tunnels ? along(p, .5f) : -1; y >= 0) g.n = std::min<size_t>(8, g.n + 1), g.tunnel = g.n - 1, g.y[g.tunnel] = y;
         return g;
     }
     // as many as there are orbs and a jump after them. when it is held already, the first press needs one too
@@ -295,13 +301,20 @@ public:
     // shortcut: slopes that move are taken where they are when someone gets there, until a level has a moving tunnel
     struct Tunnel {
         float lo, hi, slant[2]; // 1 / cos of a slopes angle, 0 = a block or spike
-        float side(Player const& p, int i) const { return slant[i] > 0 ? p.side() * .5f * slant[i] : p.mode == Wave ? 1.5f : p.side() * .5f; }
+        float pulls[2]; // from so far away: in front of a rising ceiling or a falling floor a wave gets snapped to it, and dies
+        float side(Player const& p, int i) const { return slant[i] > 0 ? p.side() * .5f * slant[i] + (p.mode == Wave ? pulls[i] : 0) : p.mode == Wave ? 1.5f : p.side() * .5f; }
         float room(Player const& p) const { return hi - side(p, 1) - lo - side(p, 0); }
         float at(Player const& p, float part) const { return lo + side(p, 0) + room(p) * part; }
     };
     using Tunnels = std::vector<std::vector<Tunnel>>; // by unit
     static Tunnels findTunnels(World const& w) {
-        struct Span { float y0, y1, top, bottom; }; // the last two = slant
+        struct Span {
+            float y0, y1, top, bottom; // the last two = slant
+            bool rises = false;
+            // where the middle of a small wave can not be: next to the end of a block a slope is often a bit further away but still what counts
+            float from() const { return y0 - (bottom > 0 ? 3 * bottom : 1.5f); }
+            float to() const { return y1 + (top > 0 ? 3 * top : 1.5f); }
+        };
         Tunnels all;
         if (std::none_of(w.objects.begin(), w.objects.end(), [](auto& o) { return o.type == Slope; })) return all;
         all.resize(static_cast<size_t>(std::clamp(w.end, 0.f, 1e6f)) + 2);
@@ -321,30 +334,31 @@ public:
                 if (o.type != Slope || o.box.x0 > x || o.box.x1 < x) continue;
                 float const y = static_cast<float>(slopeAt(o, x)), slant = std::hypot(o.box.x1 - o.box.x0, o.box.y1 - o.box.y0) / (o.box.x1 - o.box.x0);
                 any = true;
-                spans.push_back(o.top() ? Span{y, o.box.y1, 0, slant} : Span{o.box.y0, y, slant, 0});
+                spans.push_back(o.top() ? Span{y, o.box.y1, 0, slant, o.is(Uphill)} : Span{o.box.y0, y, slant, 0, o.is(Uphill)});
             }
             if (!any) continue;
-            std::sort(spans.begin(), spans.end(), [](auto& a, auto& b) { return a.y0 < b.y0; });
+            std::sort(spans.begin(), spans.end(), [](auto& a, auto& b) { return a.from() < b.from(); });
             for (size_t i = 1, top = 0; i < spans.size(); i++) {
                 float const room = spans[i].y0 - spans[top].y1;
-                if (room > .5f && room < 45 && spans[i].bottom + spans[top].top > 0) all[c].push_back({spans[top].y1, spans[i].y0, {spans[top].top, spans[i].bottom}});
-                if (spans[i].y1 > spans[top].y1) top = i;
+                if (room > .5f && room < 45 && spans[i].bottom + spans[top].top > 0) all[c].push_back({spans[top].y1, spans[i].y0, {spans[top].top, spans[i].bottom}, {spans[top].rises ? 0.f : 1.f, spans[i].rises ? 1.f : 0.f}});
+                if (spans[i].to() > spans[top].to()) top = i;
             }
         }
         return all;
     }
     Tunnels tunnels;
     // The height to be at to go through the tunnel that the player is in, or into the next one it can reach. `part` of the room is below it. < 0 = there is none
-    float along(Player const& p, float part) const {
+    float along(Player const& p, float part, float ahead = 0) const {
         if (tunnels.empty() || !p.flies() || p.left) return -1;
-        for (int c = static_cast<int>(p.x), i = 0; i < 60 && c + i + 1 < static_cast<int>(tunnels.size()); i++) {
+        float const x = p.x + ahead;
+        for (int c = static_cast<int>(x), i = 0; i < 60 && c + i + 1 < static_cast<int>(tunnels.size()); i++) {
             Tunnel const* found = nullptr;
             float closest = 3 + i * 2.2f;
             for (auto& t : tunnels[c + i]) if (float const away = std::max({0.f, t.lo - p.y, p.y - t.hi}); t.room(p) > 0 && away < closest) closest = away, found = &t;
             if (!found) continue;
             float const y = found->at(p, part);
             if (i) return y;
-            for (auto& t : tunnels[c + 1]) if (t.room(p) > 0 && std::abs(t.at(p, part) - y) < 4) return y + (t.at(p, part) - y) * (p.x - c);
+            for (auto& t : tunnels[c + 1]) if (t.room(p) > 0 && std::abs(t.at(p, part) - y) < 4) return y + (t.at(p, part) - y) * (x - c);
             return y;
         }
         return -1;
@@ -479,7 +493,7 @@ private:
             for (auto& a : now) {
                 bool const both = w->two && a.s.dual;
                 int const again[2] = {both ? can(a.s, 0) : std::max(can(a.s, 0), can(a.s, 1)), both ? can(a.s, 1) : 0};
-                size_t const aims[2] = {w->sub > 1 ? goals(a.s.p[0]).n : 0, w->sub > 1 && both ? goals(a.s.p[1]).n : 0};
+                size_t const aims[2] = {w->sub > 1 ? goals(a.s.p[0], true).n : 0, w->sub > 1 && both ? goals(a.s.p[1], true).n : 0};
                 for (int all = 0; all < (w->sub > 1 || again[0] > 3 || again[1] > 3 ? 256 : again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); all++) {
                     auto const way = static_cast<uint8_t>(all);
                     if ((!both && way & 0b10101010) || (only == 0 && way & 0b10101010) || (only == 1 && way & 0b01010101)) continue;
