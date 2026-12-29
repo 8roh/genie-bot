@@ -1796,6 +1796,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             p.world->spots.push_back({r.getMinX(), r.getMinY(), r.getMaxX(), r.getMaxY()});
         }
         sim::Solver::Options o;
+        o.any = g.autoAnyRoute;
         o.threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, 24);
         o.seed = 1 + p.rounds + 100 * p.cycles + p.back; // another way every time
         int const sub = p.world->sub;

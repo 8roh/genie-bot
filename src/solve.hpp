@@ -49,7 +49,7 @@ class Solver {
 public:
     enum Result { Running, Solved, Failed };
     using Path = std::vector<std::array<float, 6>>; // x, y and speed up of both players before every tick
-    struct Options { int threads = 4, width = 384, most = 24576; uint64_t seed = 1; bool few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ std::vector<uint8_t> old; /* like `rest`, but by tick and for glide() */ std::array<std::vector<float>, 2> aims; /* what steered() said about it */ };
+    struct Options { int threads = 4, width = 384, most = 24576; int patience = 120 /* seconds without getting further, for `any` */; uint64_t seed = 1; bool any = false /* route is fine for two players when the one with all the portals does not work out */, few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ std::vector<uint8_t> old; /* like `rest`, but by tick and for glide() */ std::array<std::vector<float>, 2> aims; /* what steered() said about it */ };
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
@@ -898,7 +898,7 @@ private:
         }
     }
     // Both, and the second one takes the portals that the first one flew past. Where it can not get to one the first one tries that,
-    // and when that is no use either they leave it out.
+    // and when that is no use either they leave it out. With Options::any they leave all of them out after two minutes without getting further.
     bool glide() {
         int const all = 1 << 30;
         doors = findDoors(*w), flips = findFlips(*w);
@@ -909,10 +909,23 @@ private:
         std::set<int> skip;
         Plan old{o.old, o.aims[1]};
         Flown one = alone(0, {}, {o.old, o.aims[0]}, all), two;
-        bool solved = false;
+        Flown const alike = one;
+        bool solved = false, free = false, taken = false; // taken = it had to take one of them
+        auto grew = std::chrono::steady_clock::now();
+        int reach = -1; // of the attempts since the last start
+        // from the start again without those portals
+        auto release = [&] {
+            if (!o.any || free || !taken || solved || stopping) return false;
+            free = true, picky = false, shared = 0;
+            must[0].clear();
+            one = alike, old = {o.old, o.aims[1]};
+            return true;
+        };
         for (int best = -1; !stopping;) {
+            if (std::chrono::steady_clock::now() - grew > std::chrono::seconds(o.patience)) release();
             must[1].clear();
-            for (int d : one.missed) if (doors[d].x0 > from && !skip.contains(d)) must[1].push_back(d);
+            if (!free) for (int d : one.missed) if (doors[d].x0 > from && !skip.contains(d)) must[1].push_back(d);
+            taken |= !must[1].empty();
             aims[0] = one.plan.aims;
             two = alone(1, one.plan.ticks, old, one.solved ? all : one.frames);
             if (two.frames > best || two.solved) {
@@ -925,6 +938,7 @@ private:
                 furthest = two.x, survived = static_cast<int>(glided.size() / w->sub);
             }
             if (two.solved) break;
+            if (two.frames > reach) reach = two.frames, grew = std::chrono::steady_clock::now();
             if (met >= shared) { // so the first one needs another way from there on
                 int const before = std::exchange(shared, met + 2);
                 Plan same = one.plan;
@@ -962,7 +976,7 @@ private:
                 for (; t < old.ticks.size() && x.p[1].x < doors[last].x0 - 100; t++) Sim(*w, x).tick(old.ticks[t] | (t < one.plan.ticks.size() ? one.plan.ticks[t] : 0));
                 old.ticks.resize(t / w->sub * w->sub), old.aims.resize(std::min(old.aims.size(), t / w->sub));
             }
-            else break;
+            else if (!release()) break;
         }
         aims = std::move(ways);
         return solved;

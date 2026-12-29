@@ -22,7 +22,7 @@ struct Engine {
     int overdub = -1;           // -1 record both players, 0 only P1, 1 only P2 (the other one plays back)
 
     // mod settings, see mod.json
-    bool autoLabel = true, autoCamera = true, autoShorten = true;
+    bool autoLabel = true, autoCamera = true, autoShorten = true, autoAnyRoute = true;
     double cameraSpeed = 3;
     cocos2d::ccColor3B pathColor{255, 150, 185}, failedColor{200, 175, 255};
     double pathWidth = 1, pathGlow = 1, failedFade = 1; // failedFade in seconds

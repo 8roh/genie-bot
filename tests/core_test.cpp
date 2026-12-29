@@ -433,6 +433,21 @@ static void rate() {
     split.stop();
     for (auto hold : split.inputs()) if (!pair.dead) sim::Sim(*fork, pair).tick(hold);
     CHECK(!pair.dead && pair.p[0].mode == sim::Wave && pair.p[1].mode == sim::Ufo);
+    // behind it only waves fit through, so both stay one when any route is fine
+    auto slit = std::make_shared<sim::World>(*fork);
+    for (sim::Rect box : {sim::Rect{290, -500, 300, 223}, sim::Rect{290, 237, 300, 900}}) {
+        auto& o = slit->objects.emplace_back();
+        o.id = static_cast<uint32_t>(slit->ids.size() + 1), o.type = sim::Hazard, o.flags = sim::Extended, o.box = box, o.x = o.lastX = 295, o.y = o.lastY = (box.y0 + box.y1) * .5f;
+        slit->ids.push_back(o.id), slit->nearby.push_back(o.id), slit->rects.push_back(box);
+    }
+    for (auto& f : slit->frames) f.hazards = 2;
+    pair = start, pair.p[0].y = pair.p[1].y = 230;
+    sim::Solver either(slit, pair, {.threads = 2, .width = 96, .patience = 0, .any = true, .many = true, .unit = 24000.f / sub / 240});
+    for (int i = 0; i < 4000 && either.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(either.result() == sim::Solver::Solved);
+    either.stop();
+    for (auto hold : either.inputs()) if (!pair.dead) sim::Sim(*slit, pair).tick(hold);
+    CHECK(!pair.dead && pair.p[0].mode == sim::Wave && pair.p[1].mode == sim::Wave);
     // the recorded player was 1.5 units further, so everything that triggers did came that much too early
     auto early = *two;
     for (auto& f : early.frames) f.x += 1.5f;

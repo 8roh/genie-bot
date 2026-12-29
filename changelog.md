@@ -32,6 +32,7 @@
 - Saves macros as .gdr2, which Mega Hack opens directly: put the file into the replays folder next to GeometryDash.exe. .gdr and .gdr.json are still there, Mega Hack has to convert those
 - Macros are not one tick early in Mega Hack and xdBot anymore, and theirs not one tick late in Genie. Your old ones still work here
 - A macro with millions of clicks is a few MB now instead of over 100
+- New switch in the Pathfinder tab: **Any route if stuck**. In 2 player levels it goes for the intended route first, and takes any that works when that gets nowhere for 2 minutes. Off = only the intended one
 - The Pathfinder finds the best TPS of 2 player levels right after its first look, from all their gaps. When it is stuck it tries 960, 1920, 3840 and so on until one works, and then looks for the lowest one that still does
 - Above 1000 TPS a wave or a dash doesnt fly over the whole level anymore when it can slip out of the tip of a zigzag
 - Knows on which tick a trigger takes an orb, pad or portal away, and stays lined up with the level above 1000 TPS. It could be 2 units off, that is 25 ticks at 6000 TPS

@@ -136,6 +136,12 @@
             "description": "Removes useless inputs after the Pathfinder solved a level. Without it you get the first macro that works.",
             "default": true
         },
+        "auto-any-route": {
+            "type": "bool",
+            "name": "Any route if stuck",
+            "description": "In levels for 2 players the Pathfinder goes for the <cy>intended route</c> first, where both players take their portals. When that does not get further for 2 minutes, it takes <cy>any route that works</c>. Off = only the intended one.",
+            "default": true
+        },
         "auto-memory": {
             "type": "int",
             "name": "Memory for the search (MB)",

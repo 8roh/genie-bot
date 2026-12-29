@@ -52,6 +52,7 @@ static void readModSettings() {
     g.highlights = mod->getSettingValue<bool>("highlights");
     g.autoFps = static_cast<int>(mod->getSettingValue<int64_t>("auto-fps"));
     g.autoShorten = mod->getSettingValue<bool>("auto-shorten");
+    g.autoAnyRoute = mod->getSettingValue<bool>("auto-any-route");
     g.autoMemory = static_cast<int>(mod->getSettingValue<int64_t>("auto-memory"));
 }
 
@@ -694,7 +695,8 @@ class Menu : public Popup {
         add(pill(s_look ? "Less" : "Look", {62, 16}, kButton, 255, "GJ_optionsBtn_001.png"), kWidth - 41, [this] { s_look = !s_look; m_dirty = true; });
         m_y = first;
         setting("Smooth camera", kLeft, "auto-camera");
-        setting("Percent label", kRight, "auto-label");
+        if (s_look) setting("Percent label", kRight, "auto-label");
+        else setting("Any route if stuck", kRight, "auto-any-route");
         row(s_look ? 21 : 26);
         setting("Shorten when solved", kLeft, "auto-shorten");
         toggle("Auto TPS", kRight, g.autoTps, !on);
