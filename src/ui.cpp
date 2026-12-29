@@ -128,7 +128,7 @@ static CCNode* switchSprite(bool on) {
 }
 
 // it plans before it flies, and in hard levels that takes minutes at 0 %
-static std::string percentText(float percent) { return autoStats.ahead >= 0 ? fmt::format("Planning: {:.1f}%", autoStats.ahead) : fmt::format("Pathfinder: {:.2f}%", percent); }
+static std::string percentText(float percent) { return autoStats.ahead >= 0 ? fmt::format("{}: {:.1f}%", autoStats.measuring ? "Finding the TPS" : "Planning", autoStats.ahead) : fmt::format("Pathfinder: {:.2f}%", percent); }
 static float autoPercent() { return autoStats.trimming ? 100.f : autoStats.best; } // solved: only shortening is left
 static std::string autoText() {
     if (autoStats.trimming) return fmt::format("Solved! Removing useless inputs, {} left", autoStats.inputs);

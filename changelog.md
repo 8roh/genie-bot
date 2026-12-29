@@ -19,6 +19,8 @@
 - Macros with millions of clicks can be saved and loaded as .gdr without filling up the memory
 - It shows how far the plan is instead of sitting at 0.00%, and plans at full speed when you click into another window
 - Remembers every pad and orb that was used, also where levels stack hundreds of them on one spot. It used to forget all but the last 20 and then planned with pads that no longer work
+- Sees when a gap is too tight for the current TPS and measures the rate it needs right away, instead of trying the same spot again and again first. Shows "Finding the TPS" while it does
+- Stuck in front of a tiny gap it dives straight for the gap behind the wall, from many points: a ufo that had to drop into one in time never found the moment
 - When it raises the TPS it keeps the way it already found
 - The smooth camera shows both players in duals, each with an icon and a line of its own
 - The mod 8ro's Editor Utils can send you from the editor straight into a Pathfinder run

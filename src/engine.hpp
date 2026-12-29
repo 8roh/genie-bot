@@ -56,7 +56,7 @@ inline Engine g;
 
 inline constexpr char const* kEncoders[] = {"libx264", "h264_nvenc", "h264_amf", "h264_qsv"};
 
-struct AutoStats { std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now(); float best = 0, ahead = -1 /* % that the simulation got to, while it runs */; int tries = 0; double lookback = 0; bool verifying = false, trimming = false; size_t inputs = 0, trimAt = 0; std::string result, lastDeath; int plans = 0, planDead = 0, skipped = 0, planRight = 0, planWrong = 0; double planMs = 0; long long planTicks = 0; double restMs = 0, drawMs = 0, restoreMs = 0, tickMs = 0, saveMs = 0; long long ticks = 0; };
+struct AutoStats { bool measuring = false; /* looks for the TPS a gap needs */ std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now(); float best = 0, ahead = -1 /* % that the simulation got to, while it runs */; int tries = 0; double lookback = 0; bool verifying = false, trimming = false; size_t inputs = 0, trimAt = 0; std::string result, lastDeath; int plans = 0, planDead = 0, skipped = 0, planRight = 0, planWrong = 0; double planMs = 0; long long planTicks = 0; double restMs = 0, drawMs = 0, restoreMs = 0, tickMs = 0, saveMs = 0; long long ticks = 0; };
 inline AutoStats autoStats;
 
 void setMode(Mode mode);        // restarts the level when one is open

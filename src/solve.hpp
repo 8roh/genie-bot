@@ -505,7 +505,9 @@ private:
         auto lane = [](Way const& a) { return static_cast<uint64_t>(a.frame / 32) << 32 | static_cast<uint32_t>(std::floor(a.y / 15)) << 8 | a.kind; };
         auto form = [](Way const& a) { return static_cast<uint64_t>(a.frame / 128) << 32 | 1ull << 63 | a.kind; };
         auto count = [&](uint64_t key) { auto const c = crowd.find(key); return c == crowd.end() ? 0 : c->second; };
-        int best = 0, deepest = 0, back = 32, join = -1; // deepest = in this dive, join = tries to get to the first player from there
+        int best = 0, deepest = 0, back = 32, join = -1, again = -1; // again = went back to there, deepest = in this dive, join = tries to get to the first player from there
+        float toward = -1; // height it goes to from `again`
+        Goals behind; // the gaps around the wall that stopped the best one
         auto grew = Clock::now(), dived = grew;
         auto s0 = std::make_unique<State>(first);
         s0->dead = s0->done = false;
@@ -518,7 +520,7 @@ private:
             if (auto& other = next.s->p[0]; k && other.mode == p.mode && other.mini == p.mini) next.off = std::abs(other.y - p.y);
             if (next.frame > deepest) deepest = next.frame, dived = Clock::now();
             if (next.frame > all[best].frame) {
-                best = at, back = 32, grew = Clock::now();
+                best = at, back = 32, again = -1, behind = goals(p), grew = Clock::now();
                 if (float const x0 = first.p[0].x, x = x0 + (k * (w->end - x0) + p.x - x0) / 2; x > furthest) furthest = x; // each player is one half
             }
             all.push_back(std::move(next));
@@ -528,26 +530,29 @@ private:
         while ((!open.empty() || !later.empty()) && !stopping && !enough && all.size() < 400000) {
             if (Clock::now() - grew > std::chrono::seconds(patient ? std::clamp(all[best].frame / 160, 6, 90) : 6)) break; // early in a level its mostly the TPS, and flying it again with more is quicker
             // Everything close to a wall can take ages when the mistake was further back, so it goes on from some earlier point, each time from further back
-            if (open.empty() || Clock::now() - dived > std::chrono::milliseconds(join < 0 ? 700 : 150)) {
+            if (open.empty() || Clock::now() - dived > std::chrono::milliseconds(join < 0 && toward < 0 ? 700 : 150)) {
                 for (; !open.empty(); open.pop()) later[all[open.top()].frame].push_back(open.top());
                 auto from = later.upper_bound(all[best].frame - back / 2 - static_cast<int>(random() % (back / 2)));
                 if (from != later.begin()) --from;
                 size_t pick = random() % from->second.size();
-                join = -1;
-                if (k && random() % 2) { // where that is the closest in the last 5 seconds, another spot every time
+                join = -1, toward = -1;
+                if (step < 3 && behind.n && random() % 2) { // half of the threads: straight to a gap behind the wall, from somewhere in the last moment. thats rare on its own: there are too many ways to stay up too long
+                    if (auto close = later.upper_bound(all[best].frame - 8 - static_cast<int>(random() % 64)); close != later.begin()) from = --close, pick = random() % from->second.size(), toward = behind.y[random() % std::min<size_t>(4, behind.n)];
+                }
+                else if (k && random() % 2) { // where that is the closest in the last 5 seconds, another spot every time
                     float least = 1e9f;
                     for (auto it = later.lower_bound(all[best].frame - 2400); it != later.end() && it->first < all[best].frame; ++it)
                         for (size_t n = 0; n < it->second.size(); n++) if (auto const& to = all[it->second[n]]; to.off >= 0) if (float const way = to.off + 30 * count(~lane(to)); way < least) least = way, from = it, pick = n, join = it->second[n];
                     if (join >= 0) crowd[~lane(all[join])]++;
                 }
-                if (join < 0 && random() % 4) { // mostly the lane it has been in the least. there are thousands of almost the same ones in the others
+                if (join < 0 && toward < 0 && random() % 4) { // mostly the lane it has been in the least. there are thousands of almost the same ones in the others
                     auto least = std::pair{1 << 30, 0};
                     for (auto it = later.lower_bound(all[best].frame - back); it != later.end() && it->first <= all[best].frame - back / 2; ++it)
                         for (size_t n = 0; n < it->second.size(); n++) if (auto const& to = all[it->second[n]]; std::pair{count(form(to)), count(lane(to))} < least) least = {count(form(to)), count(lane(to))}, from = it, pick = n;
                 }
                 auto& those = from->second;
                 std::swap(those[pick], those.back());
-                open.push(those.back());
+                open.push(again = those.back());
                 deepest = from->first, dived = Clock::now(), back = back > all[best].frame ? 32 : back * 2;
                 those.pop_back();
                 if (those.empty()) later.erase(from);
@@ -577,6 +582,7 @@ private:
             std::sort(gs.y.begin(), gs.y.begin() + gs.n, [&](float a, float b) { return std::abs(a - me.y) > std::abs(b - me.y); });
             for (size_t g = 0; g < gs.n; g++) if (gs.y[g] >= 0) ways.push_back({gs.y[g], 0}); // below 0 has a meaning
             ways.push_back({all[i].goal >= 0 ? all[i].goal : me.y, 0}); // or stays there: aiming at the next gap already can push it against this one
+            if (i == again && toward >= 0) ways.push_back({toward, 0});
             if (i == join || all[i].goal == kSame) ways.push_back({kSame, 0});
             else if (static_cast<size_t>(all[i].frame) * w->sub < old.ticks.size() && !all[i].tried) ways.push_back({kOld, 0});
             std::array<std::vector<Way>, 2> next; // those with room, and those that almost touch something: only when there is nothing else
@@ -1304,9 +1310,11 @@ inline double leastTps(World const& w, State const& s, int until, double tps, do
     };
     double low = tps, high = 0;
     // shortly behind the wall there may be another one that takes even more, so if there is no way through all of it, just past this one is fine too
-    for (int const to : {until, past}) if (!high && to > s.frame) {
+    int const closest = past > s.frame ? std::min(past, until) : until, farthest = until;
+    until = closest;
+    if (tps <= 1000 ? fits(w, s, until, frames, tps, o, 1e7, stop) > 0 : passes(tps)) return tps; // gets more, so a wall that is just hard does not count
+    for (int const to : {farthest, closest}) if (!high) {
         until = to;
-        if (tps <= 1000 ? fits(w, s, until, frames, tps, o, 1e7, stop) > 0 : passes(tps)) return tps; // gets more, so a wall that is just hard does not count
         if (low < slow && passes(slow)) high = slow; // if that is too slow, so is everything below
         if (past == until || tps > 1000) break;
     }
@@ -1321,7 +1329,7 @@ inline double leastTps(World const& w, State const& s, int until, double tps, do
             low = high, high = std::min(most, high * 2);
         }
     }
-    while (!stop && high - low > std::max(1., low * (low < 960 ? .01 : .05))) {
+    while (!stop && high - low > std::max(1., low * (low < 960 ? .04 : .05) /* a few percent less are not worth the seconds */)) {
         double const middle = std::round(std::sqrt(low * high)); // low ones are more likely, and faster to try
         (passes(middle) ? high : low) = middle;
     }
