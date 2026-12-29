@@ -4,7 +4,7 @@
 
 A macro bot for SLL and ILL levels. Open the menu with **F8** or the button in the pause menu.
 
-- **Bot**: record, play, save and load macros (.gdr.json or .gdr, other bots can open them too), record P1 and P2 separately, exact practice-mode checkpoints
+- **Bot**: record, play, save and load macros (.gdr2, .gdr or .gdr.json, Mega Hack and other bots can open them too), record P1 and P2 separately, exact practice-mode checkpoints
 - **Pathfinder**: finds out which TPS the level needs, records it once, finds a route in a fast simulation on all CPU cores, plays it on the real game engine, writes the macro and checks it from 0%. The camera follows the highest percentage. **Look** changes the colors and effects
 - **Shorten**: removes inputs that change nothing, from its routes or from any loaded macro
 - **Render**: plays a macro into an MP4 with game sound, needs ffmpeg.exe

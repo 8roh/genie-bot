@@ -23,6 +23,7 @@ enum Type : uint8_t {
     Breakable = 21, DualPortal = 23, SoloPortal = 24, Slope = 25, WavePortal = 26, RobotPortal = 27, Teleport = 28, GreenOrb = 29,
     BlackOrb = 32, SpiderPortal = 33, RedPad = 34, RedOrb = 35, CustomOrb = 36, DashOrb = 37, GravityDashOrb = 38, Special = 40,
     SwingPortal = 41, GravityToggle = 42, SpiderOrb = 43, SpiderPad = 44, TeleportOrb = 46, MovingHazard = 47,
+    Switch = 100, // ours: a trigger that takes something away when it is touched
 };
 enum Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
 
@@ -80,6 +81,7 @@ enum Flag : uint32_t {
     Turns = 8192 /* pad, orb or portal that makes the player go the other way */,
     FollowsX = 16384, FollowsY = 32768 /* moves with the first player */, FollowsSecond = 65536 /* no, with the other one */,
     Mirrored = 131072 /* dash orb that points to the left */,
+    Ends = 262144 /* a trigger takes it away when somebody gets to x = More::toX. the recording only knows in which frame that was */,
 };
 
 inline int kindOf(uint8_t type) { return type == Solid || type == Breakable ? 1 : type == Hazard || type == MovingHazard ? 2 : 0; } // the order in a Frame
@@ -127,6 +129,8 @@ struct Frame { // one tick of the recording
     float lo = 0, hi = 0;       // fixed borders, when hi > 0
 };
 
+constexpr int kGates = 8; // shortcut: the first ones of a level, more are just always closed or open. until a level has more
+
 struct Serial { // of each its own, copies too
     uint64_t n = next();
     Serial() = default;
@@ -168,12 +172,12 @@ struct World {
     std::vector<std::vector<float>> heights; // of everything that can be touched, by section
     struct Mine { int frame; float x, y, vy; int player = 0; };
     // hazards that go away after enough orb clicks. most can be passed some other way, `must` = this one cant
-    struct Gate { int need = 0, orbs = 0; bool must = false; int each() const { return (need + orbs - 1) / orbs; } };
+    struct Gate { int need = 0, orbs = 0; bool must = false, lane = false; /* opens when somebody touches a trigger, maybe in the lane of the other player */ int each() const { return (need + orbs - 1) / orbs; } };
     std::vector<Gate> gates;
     // how many of its orbs are still coming, by tick. ones p1 never got past always count
     std::vector<uint8_t> ahead(int gate) const {
         std::unordered_map<uint32_t, int> last;
-        for (auto& o : objects) if (o.type == CustomOrb && o.gate == gate + 1) last[o.id] = ticks();
+        for (auto& o : objects) if ((o.type == CustomOrb || o.type == Switch) && o.gate == gate + 1) last[o.id] = ticks();
         for (auto& l : last) for (auto seen : {&frames, &second}) if (seen == &frames || l.second < ticks()) for (int t = static_cast<int>(seen->size()); t-- > 0;) {
             auto& f = (*seen)[t];
             uint32_t i = f.at, e = i + f.others;
@@ -272,7 +276,7 @@ struct State {
     uint8_t usedAt = 0;
     std::array<uint32_t, 8> kept{}, keptNow{}; // those that work again, while it is inside
     uint32_t killer = 0;
-    std::array<std::array<uint8_t, 4>, 2> clicks{}; // on the orbs of World::gates, by player
+    std::array<std::array<uint8_t, kGates>, 2> clicks{}; // on the orbs of World::gates, by player
 };
 
 inline double round3(double v) {
@@ -284,6 +288,17 @@ struct Speed { double x, jump, gravity; };
 inline Speed const& speedOf(float s) {
     static constexpr Speed slow{5.980002, 10.620032, .940199}, normal{5.7700018882751465, 11.180031776428223, .9581990242004395}, fast{5.870002, 11.420032, .957199}, faster{6.000002, 11.230032, .961199};
     return s == .7f ? slow : s == 1.1f ? fast : s >= 1.3f ? faster : normal;
+}
+
+// height of its slanted side there
+inline double slopeAt(Object const& o, float x) {
+    Rect const& r = o.box;
+    float const ratio = (r.y1 - r.y0) / (r.x1 - r.x0);
+    double d;
+    if (r.x0 < x) d = (static_cast<double>(x) - r.x1) * ratio, d = o.is(Uphill) ? d + r.y1 : r.y0 - d;
+    else d = (static_cast<double>(r.x0) - x) * ratio, d = o.is(Uphill) ? r.y0 - d : d + r.y1;
+    if (o.is(Deadly)) d += o.top() ? -4 : 4;
+    return d;
 }
 
 // runs one state, one tick at a time
@@ -370,8 +385,10 @@ class Sim {
                 uint32_t const e = i + *counts[kind];
                 for (; i < e; i++) {
                     auto& o = w.objects[w.nearby[i]];
-                    if (!(o.flags & (FollowsX | FollowsY))) h.objects.push_back(&o), h.rects.push_back(w.rects[i]), h.ids.push_back(w.ids[i]);
-                    else for (uint32_t k = follow; k < last; k++) if (w.nearby[k] == w.nearby[i]) { add(k); break; } // the order matters
+                    uint32_t k = o.flags & (FollowsX | FollowsY) ? follow : last;
+                    while (k < last && w.nearby[k] != w.nearby[i]) k++;
+                    if (k < last) add(k); // the order matters
+                    else h.objects.push_back(&o), h.rects.push_back(w.rects[i]), h.ids.push_back(w.ids[i]); // in the frame where it starts to follow it is not one of those yet
                 }
                 for (uint32_t k = follow; k < last; k++) // those that can come here from elsewhere
                     if (kindOf(w.objects[w.nearby[k]].type) == kind && std::find(w.nearby.begin() + from, w.nearby.begin() + e, w.nearby[k]) == w.nearby.begin() + e) add(k);
@@ -399,8 +416,8 @@ class Sim {
         return nullptr;
     }
     static Rect rect(Player const& p, float factor = 1) {
-        float const h = p.wide * factor * .5f;
-        return {p.x - h, p.y - h, p.x + h, p.y + h};
+        float const w = p.wide * factor, x = p.x - w * .5f, y = p.y - w * .5f;
+        return {x, y, x + w, y + w}; // rounded like in the game: upside down under a block that decides in which ticks a spider can jump
     }
     static Rect core(Player const& p) { // dead when this is inside of a block. minis have the same one
         float const h = (p.mode == Wave ? 1.5f : p.mode == Spider ? 4.05f : 4.5f);
@@ -424,6 +441,7 @@ class Sim {
         auto const a = s.clicks[0][o.gate - 1], b = s.clicks[1][o.gate - 1];
         concernsBoth(o);
         s.events = (s.events ^ a ^ b << 8) * 0x9E3779B1u;
+        if (alone && s.dual && w.gates[o.gate - 1].lane) return true; // the other one has to do it, that shows when both fly
         if (a + b < w.gates[o.gate - 1].need) return sealed = o.gate, false;
         remember(key(o), o);
         return true;
@@ -911,15 +929,6 @@ class Sim {
     }
 
     // == slopes
-    static double slopeAt(Object const& o, float x) {
-        Rect const& r = o.box;
-        float const ratio = (r.y1 - r.y0) / (r.x1 - r.x0);
-        double d;
-        if (r.x0 < x) d = (static_cast<double>(x) - r.x1) * ratio, d = o.is(Uphill) ? d + r.y1 : r.y0 - d;
-        else d = (static_cast<double>(r.x0) - x) * ratio, d = o.is(Uphill) ? r.y0 - d : d + r.y1;
-        if (o.is(Deadly)) d += o.top() ? -4 : 4;
-        return d;
-    }
     void addSlope(uint32_t id) { if (id && nSlope < static_cast<int>(slopes.size()) && std::find(slopes.begin(), slopes.begin() + nSlope, id) == slopes.begin() + nSlope) slopes[nSlope++] = id; }
 
     bool slopeSides(Player& p, float dt, Object const& o) { // the two straight sides are walls
@@ -1355,6 +1364,7 @@ class Sim {
             case SoloPortal: dual(p, o, false); break;
             case Teleport: if (enters(o)) teleport(p, o); break;
             case YellowPad: case PinkPad: case RedPad: case SpiderPad: case GravityPad: pad(p, o); break;
+            case Switch: s.clicks[cur][o.gate - 1] = 1; break;
             case Modifier:
                 if (enters(o)) use(o), nextSpeed = o.special == 200 ? .7f : o.special == 201 ? .9f : o.special == 202 ? 1.1f : o.special == 203 ? 1.3f : 1.6f;
                 if (nextSpeed > 0 && nextSpeed != p.speed && s.dual) concernsBoth(o);
@@ -1459,7 +1469,7 @@ class Sim {
         if (!edges(p, teleported)) return;
 
         int const col = static_cast<int>(p.x / w.sectionX), row = static_cast<int>(p.y / w.sectionY);
-        auto reachable = [&](Object const& o) { return o.is(Extended) || (std::abs(o.col - col) <= 1 && std::abs(o.row - row) <= 1); };
+        auto reachable = [&](Object const& o) { return !(o.is(Ends) && p.lastX >= w.more[o.more].toX) && (o.is(Extended) || (std::abs(o.col - col) <= 1 && std::abs(o.row - row) <= 1)); };
         Rect me = rect(p);
         auto moved = [&, x = p.x, y = p.y]() mutable { if (p.x != x || p.y != y) p.wide = p.side(), x = p.x, y = p.y; me = rect(p); };
         uint32_t at = f->at, solids = at + f->others, hazards = solids + f->solids, end = hazards + f->hazards;
@@ -1498,7 +1508,7 @@ class Sim {
         for (uint32_t i = hazards; i-- > solids;) {
             if (stick || touches(i)) {
                 auto& o = object(i);
-                if (!reachable(o) || (o.type == Breakable && wasUsed(o.id))) continue;
+                if (!reachable(o) || (o.type == Breakable && wasUsed(o.id)) || opened(o)) continue;
                 if (stick && (o.y - o.lastY) * p.sign() < 0) {
                     Rect r = o.box;
                     (p.down ? r.y0 : r.y1) += dt * 5 * p.sign();
@@ -1647,6 +1657,7 @@ public:
     Sim(World const& world, State& state) : all(world), w(world.as(state.world)), s(state) {}
 
     size_t ringsOld = 0; // how many of the orbs it touched before this tick
+    bool alone = false;  // just the first player is simulated
     bool shared = false; // something happened that concerns both players
     float graze = 0;     // looks for spikes that close too
     bool grazed = false; // there was one
@@ -1664,16 +1675,16 @@ public:
     }
     static void follow(World const& w, std::vector<Frame> const& frames, int& frame, int& place, float x) {
         int const last = static_cast<int>(frames.size()) - 1;
-        if (!w.columns) { frame = next(frames, frame, x, last); return; }
+        if (!w.columns) { frame = next(frames, frame, x, last, w.sub > 1 ? .5f : 2); return; }
         frame = std::min(frame + 1, last);
         place = std::abs(frames[frame].x - x) < 40 ? 0 : w.placeAt(frame, x);
     }
     // where in the recording x is, coming from the last frame
-    static int next(std::vector<Frame> const& frames, int frame, float x, int most) {
+    static int next(std::vector<Frame> const& frames, int frame, float x, int most, float close /* enough. a trigger comes that much too early or late, many ticks at a high rate */) {
         int const n = static_cast<int>(frames.size());
         auto off = [&](int i) { return std::abs(frames[i].x - x); };
         int i = std::min(frame + 1, n - 1);
-        if (off(i) < 2) return i;
+        if (off(i) < close) return i;
         for (; i + 1 < n && off(i + 1) < off(i); i++);
         if (i == frame + 1) for (; i > 0 && off(i - 1) < off(i); i--);
         if (off(i) < 60) return i;
@@ -1707,6 +1718,7 @@ public:
 
     // `only` = just that player with the button in its place in `hold`. fine as long as nothing is `shared`
     void tick(uint8_t hold, int only = -1) {
+        alone = only == 0;
         auto was = [&](float now, float last) { return w.sub == 1 ? last : now - (now - last) / w.sub; }; // one tick ago, not one frame
         if (only < 1 && !w.frames.empty()) { // alone, the second player only knows the recorded first one
             auto& now = w.frames[s.frame];

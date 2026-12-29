@@ -59,6 +59,10 @@ public:
         }
         findGates(gl);
         findSwitches(gl);
+        findLanes(gl);
+        // shortcut: just toggles that get activated by being passed and turn an orb, pad or portal off. a block, a move or a spawn trigger can be a frame off. until a level has a tight one
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1049) if (auto t = static_cast<EffectGameObject*>(o); !t->m_isTouchTriggered && !t->m_isSpawnTriggered && !t->m_activateGroup && t->m_targetGroupID > 0)
+            for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(t->m_targetGroupID))) ends[it].insert(o->getPositionX());
         findOnce(gl);
         if (!wander) return;
         sim::Frame f;
@@ -174,19 +178,19 @@ public:
     }
 
     // what disappears when a trigger does this to a group
-    static void switchedOff(GJBaseGameLayer* gl, int group, bool on, int depth, std::vector<GameObject*>& out) {
+    static void switchedOff(GJBaseGameLayer* gl, int group, bool on, int depth, std::vector<GameObject*>& out, bool blocks = false) {
         if (group <= 0 || depth > 4) return;
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(group))) {
-            if (!on) { if (o->m_objectType == GameObjectType::Hazard) out.push_back(o); }
+            if (!on) { if (o->m_objectType == GameObjectType::Hazard || (blocks && o->m_objectType == GameObjectType::Solid)) out.push_back(o); }
             else if (o->m_objectID == 1049 || o->m_objectID == 1268) { // toggle, spawn
                 auto t = static_cast<EffectGameObject*>(o);
-                switchedOff(gl, t->m_targetGroupID, o->m_objectID == 1268 || t->m_activateGroup, depth + 1, out);
+                switchedOff(gl, t->m_targetGroupID, o->m_objectID == 1268 || t->m_activateGroup, depth + 1, out, blocks);
             }
         }
     }
     // count triggers that remove a hazard after enough toggle orbs
     void findGates(GJBaseGameLayer* gl) {
-        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1611 && w.gates.size() < 4) {
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1611 && w.gates.size() < sim::kGates) {
             auto t = static_cast<CountTriggerGameObject*>(o);
             std::vector<GameObject*> parts;
             switchedOff(gl, t->m_targetGroupID, t->m_activateGroup, 0, parts);
@@ -214,11 +218,24 @@ public:
             std::vector<GameObject*> parts;
             switchedOff(gl, orb->m_targetGroupID, orb->m_activateGroup, 0, parts);
             std::erase_if(parts, [&](auto it) { return gated.contains(it); });
-            if (parts.empty() || w.gates.size() >= 4) continue;
+            if (parts.empty() || w.gates.size() >= sim::kGates) continue;
             w.gates.push_back({1, 1}), items.push_back({0, {orb}});
             parts.push_back(o);
             for (auto it : parts) gated[it] = static_cast<uint8_t>(w.gates.size());
             known[orb->m_targetGroupID] = w.gates.size();
+        }
+    }
+    // or a trigger that has to be touched. In levels for two each one opens the lane of the other one with it
+    void findLanes(GJBaseGameLayer* gl) {
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1049 && w.gates.size() < sim::kGates) {
+            auto t = static_cast<EffectGameObject*>(o);
+            std::vector<GameObject*> parts;
+            if (t->m_isTouchTriggered && !gated.contains(o)) switchedOff(gl, t->m_targetGroupID, t->m_activateGroup, 0, parts, true);
+            std::erase_if(parts, [&](auto it) { return gated.contains(it); });
+            if (parts.empty()) continue;
+            w.gates.push_back({1, 1, false, true}), items.push_back({0, {}, parts[0]});
+            parts.push_back(o);
+            for (auto it : parts) gated[it] = static_cast<uint8_t>(w.gates.size());
         }
     }
     // see World::ends
@@ -240,8 +257,9 @@ public:
         ranks.assign(known.size(), 0);
         for (auto [end, id] : once) w.ends.push_back(end), ranks[id] = static_cast<uint32_t>(w.ends.size());
     }
-    struct Item { int id = 0; std::vector<EffectGameObject*> orbs; }; // counted by the game, or how many of these were used
+    struct Item { int id = 0; std::vector<EffectGameObject*> orbs; GameObject* gone = nullptr; }; // counted by the game, or how many of these were used, or if that one is gone
     int counted(Item const& item) const {
+        if (item.gone) return item.gone->m_isGroupDisabled;
         if (item.orbs.empty()) return std::clamp(layer->m_effectManager->countForItem(item.id), 0, 255);
         return static_cast<int>(std::count_if(item.orbs.begin(), item.orbs.end(), [](auto o) { return o->m_activatedByPlayer1 || o->m_activatedByPlayer2; }));
     }
@@ -336,6 +354,7 @@ private:
     std::vector<GameObject*> extended, followers;
     std::map<GameObject*, float> chasers; // triggers that send stuff to player ones height, and how fast
     std::map<GameObject*, uint8_t> gated; // parts of World::gates
+    std::map<GameObject*, std::set<float>> ends; // at which x triggers take them away
     std::vector<Item> items;              // what opens them
     float chase = 1;
     std::array<float, 2> step{}; // how far the first player went
@@ -363,13 +382,14 @@ private:
     // how it looks right now, and its number in World. 0 = its gone
     uint32_t update(GameObject* o, int c, int r) {
         bool const avoid = avoids(o);
-        if (!(touchable(o) || avoid) || o == layer->m_anticheatSpike) return 0;
+        auto const gate = gated.empty() ? gated.end() : gated.find(o);
+        bool const lane = gate != gated.end() && w.gates[gate->second - 1].lane, trigger = lane && o->m_objectID == 1049;
+        if (!(touchable(o) || avoid || trigger) || o == layer->m_anticheatSpike) return 0;
         auto& k = known[o->m_uniqueID];
         int const tick = static_cast<int>(w.frames.size()) + 1;
         if ((!k.fixed || !k.at) && !(k.at && k.tick == tick)) {
-            auto const gate = gated.empty() ? gated.end() : gated.find(o);
-            bool const open = gate != gated.end() && o->m_objectType == GameObjectType::Hazard && counted(items[gate->second - 1]) >= w.gates[gate->second - 1].need; // another way may not have opened it
-            if ((o->m_isGroupDisabled && !open) || o->m_isDisabled) { k.tick = k.withX = k.withY = 0; return 0; }
+            bool const open = gate != gated.end() && (lane || o->m_objectType == GameObjectType::Hazard) && counted(items[gate->second - 1]) >= w.gates[gate->second - 1].need; // another way may not have opened it
+            if ((o->m_isGroupDisabled && !open) || (o->m_isDisabled && !trigger)) { k.tick = k.withX = k.withY = 0; return 0; }
             auto const real = o->getRealPosition();
             sim::Object* old = k.at ? &w.objects[k.at] : nullptr;
             float lastX = real.x, lastY = real.y, lastAngle = o->getRotation();
@@ -397,10 +417,11 @@ private:
             }
             k.tick = tick;
             k.fixed = !o->m_groupCount;
-            if (!old || old->x != real.x || old->y != real.y || old->lastX != lastX || old->lastY != lastY || old->lastAngle != lastAngle || old->angle != o->getRotation() || old->col != c || old->row != r || (old->flags & (sim::FollowsX | sim::FollowsY | sim::FollowsSecond)) != follows) {
+            if (!old || old->x != real.x || old->y != real.y || old->lastX != lastX || old->lastY != lastY || old->lastAngle != lastAngle || old->angle != o->getRotation() || old->col != c || old->row != r || (old->flags & (sim::FollowsX | sim::FollowsY | sim::FollowsSecond)) != follows || (old->is(sim::Ends) && w.more[old->more].toX < before[0] /* its back */)) {
                 auto s = capture(o, real);
                 if (avoid) s.type = sim::Hazard, s.radius = 0;
                 if (gate != gated.end()) s.gate = gate->second;
+                if (trigger) s.type = sim::Switch;
                 s.flags |= follows;
                 if (w.sub > 1) lastX = s.x - (s.x - lastX) / w.sub, lastY = s.y - (s.y - lastY) / w.sub, lastAngle = s.angle - (s.angle - lastAngle) / w.sub;
                 s.lastX = lastX, s.lastY = lastY, s.lastAngle = lastAngle, s.col = static_cast<int16_t>(c), s.row = static_cast<int16_t>(r);
@@ -474,6 +495,7 @@ private:
             }
             default: break;
         }
+        if (auto const it = ends.find(o); it != ends.end() && !needed) if (auto const x = it->second.lower_bound(before[0]); x != it->second.end()) needed = true, s.flags |= Ends, more.toX = *x;
         if (needed) {
             s.more = static_cast<int>(w.more.size());
             w.more.push_back(more);

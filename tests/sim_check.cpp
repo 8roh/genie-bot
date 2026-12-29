@@ -28,7 +28,13 @@ static World load(char const* path, std::vector<State>& real) {
     w.fixGravity = rest[4], w.circles = rest[5], w.noSqueeze = rest[6], w.unlinked = rest[7], w.legacyRobot = rest[8], w.impulseFix = rest[9], w.two = rest[10], w.turnSync = rest[11], w.columns = rest[12];
     get(in, w.gates), get(in, w.ends);
     if (auto must = std::getenv("MUST")) for (; *must; must++) w.gates.at(*must - '0').must = true;
-    get(in, real);
+    // tapes from when it had just 4 gates: less at the end of each State
+    uint64_t n = 0;
+    in.read(reinterpret_cast<char*>(&n), 8);
+    std::string const rest2(std::istreambuf_iterator<char>(in), {});
+    size_t const size = n ? rest2.size() / n : 0;
+    real.assign(n, {});
+    for (size_t i = 0; i < n; i++) std::memcpy(static_cast<void*>(&real[i]), rest2.data() + i * size, std::min(size, sizeof(State)));
     return w;
 }
 static char const* const names[] = {"cube", "ship", "ball", "ufo", "wave", "robot", "spider", "swing"};

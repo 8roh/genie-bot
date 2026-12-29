@@ -66,6 +66,10 @@ inline constexpr double kLeastTps = 240, kGapTps = 960;
 // the last guess in levels for two: the game rounds speeds to .001 in every tick, which bends the gravity more and more above 10,000. at this one it is exact,
 // and a bit higher (57,600) ships cannot take off any more
 inline constexpr double kPairTps = 50880;
+// the one to use when the gaps need `least`: over 10,000 only the exact one, misery gets stuck five times earlier at 31,413
+inline double exactTps(double least) { return least > 10000 ? kPairTps : least; }
+// the next one to try when nobody could measure it: 960, 1920, 3840...
+inline double nextTps(double tps) { return tps < kGapTps ? kGapTps : std::min(tps * 2, kPairTps); }
 
 // "verified on 360fps" -> 360, "[100,000 TPS]" and "100k tps" -> 100000. 0 = nothing found
 inline double tpsFromText(std::string const& text) {

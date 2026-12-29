@@ -66,7 +66,7 @@ void pickTps(bool forSearch = false); // auto TPS for the open level
 void restartLevel();
 geode::Mod* runningCbf();       // Click Between Frames if its on, it crashes together with our tick loop
 std::filesystem::path macroDir();
-geode::Result<> saveMacro(std::string const& name, bool packed = false);
+geode::Result<> saveMacro(std::string const& name, std::string const& ending = ".gdr2"); // or .gdr, .gdr.json
 geode::Result<> loadMacro(std::filesystem::path const& path);
 void startRender();             // plays the macro from 0% into a video file
 void stopRender();

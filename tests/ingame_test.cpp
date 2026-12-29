@@ -252,7 +252,7 @@ static void renderStep(PlayLayer* pl) {
             g.macro.inputs = {{0, 1, false, false}};
             g.macro.tps = intArg("tps", 240);
         }
-        else if (!loadMacro(macroDir() / fmt::format("selftest {}.gdr.json", s_level))) finish("FAIL: run the search first");
+        else if (auto const name = fmt::format("selftest {}.gdr", s_level); !loadMacro(macroDir() / name) && !loadMacro(macroDir() / (name + ".json"))) finish("FAIL: run the search first");
         g.trajectory = false;
         g.videoHeight = intArg("height", 720);
         g.videoEncoder = intArg("encoder", 0);
@@ -378,7 +378,7 @@ static void soakStep(PlayLayer* pl) {
             if (intArg("look", 0)) {
                 if (g.mode != Mode::Play) finish("FAIL: not solved");
                 auto const path = g.macro.path;
-                if (path.empty() || !saveMacro("selftest look") || !loadMacro(macroDir() / "selftest look.gdr.json") || g.macro.path.size() != path.size()) finish("FAIL: the path got lost");
+                if (path.empty() || !saveMacro("selftest look", ".gdr.json") || !loadMacro(macroDir() / "selftest look.gdr.json") || g.macro.path.size() != path.size()) finish("FAIL: the path got lost");
                 report(fmt::format("path: {} points", path.size()));
                 pl->pauseGame(false);
                 for (auto c : CCArrayExt<CCNode*>(pl->getParent()->getChildren())) if (auto pause = typeinfo_cast<PauseLayer*>(c)) { pause->goEdit(); return next(6); }
@@ -452,6 +452,7 @@ struct $modify(MenuLayer) {
                 level->m_levelType = Mod::get()->getLaunchArgument("soak") ? GJLevelType::Editor : GJLevelType::Saved;
                 level->m_levelID = s_level;
                 level->m_levelName = "selftest";
+                level->m_songID = intArg("song", 0);
                 level->m_levelString = file::readString(std::filesystem::path(*file)).unwrapOr("");
                 level->retain();
             }
@@ -503,7 +504,7 @@ struct $modify(CCScheduler) {
             float const x = pl->m_player1->getPositionX();
             if (pl->m_player1->m_isDead) finish(fmt::format("FAIL: died at x {:.0f} y {:.0f}, tick {}", x, pl->m_player1->getPositionY(), g.frame));
             if (pl->m_hasCompletedLevel || x > pl->m_levelLength || (furthest > 1000 && x < 100)) {
-                auto const r = saveMacro("benchmark way");
+                auto const r = saveMacro("benchmark way", proof && proof->ends_with(".txt") ? ".gdr2" : ".gdr.json"); // json takes minutes for those
                 finish(fmt::format("PASS: got to x {:.0f} of {:.0f}, {} inputs", std::max(x, furthest), pl->m_levelLength, g.macro.inputs.size()));
             }
             furthest = std::max(furthest, x);
@@ -566,12 +567,12 @@ struct $modify(CCScheduler) {
             if (g.mode == Mode::Play) {
                 report(autoStats.result);
                 bool const shorten = Mod::get()->getLaunchFlag("shorten"); // keeps the input macro for the next run
-                auto r = saveMacro(fmt::format("selftest {}{}", s_level, shorten ? " short" : ""));
+                auto r = saveMacro(fmt::format("selftest {}{}", s_level, shorten ? " short" : ""), ".gdr.json");
                 auto before = g.macro.inputs;
                 if (!r || !loadMacro(macroDir() / fmt::format("selftest {}{}.gdr.json", s_level, shorten ? " short" : "")) || before != g.macro.inputs)
                     finish("FAIL: macro did not survive save and load");
                 auto const packed = fmt::format("packed {}", s_level);
-                if (!saveMacro(packed, true) || !loadMacro(macroDir() / (packed + ".gdr")) || before != g.macro.inputs) finish("FAIL: the same as .gdr");
+                for (std::string const ending : {".gdr2", ".gdr"}) if (!saveMacro(packed, ending) || !loadMacro(macroDir() / (packed + ending)) || before != g.macro.inputs) finish("FAIL: the same as " + ending);
                 auto const bytes = file::readBinary(macroDir() / (packed + ".gdr")).unwrapOrDefault();
                 for (size_t n : {size_t(0), size_t(1), bytes.size() / 3, bytes.size() - 1}) { // cut off files
                     (void)file::writeBinary(macroDir() / "cut.gdr", ByteVector(bytes.begin(), bytes.begin() + n));

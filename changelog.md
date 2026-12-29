@@ -21,6 +21,20 @@
 - Remembers every pad and orb that was used, also where levels stack hundreds of them on one spot. It used to forget all but the last 20 and then planned with pads that no longer work
 - Sees when a gap is too tight for the current TPS and measures the rate it needs right away, instead of trying the same spot again and again first. Shows "Finding the TPS" while it does
 - Stuck in front of a tiny gap it dives straight for the gap behind the wall, from many points: a ufo that had to drop into one in time never found the moment
+- **Two player levels where the two take different portals**: when the first player flies past a gamemode portal, the second one is sent there. In misery that is the ufo on top and the wave below
+- When the second player changes the speed of both, the first one gets a new way from there on
+- Looks for pads and portals that turn the gravity long before a wall: upside down there can be a way on where there was none
+- A small spider jumps in the right tick at a very high TPS. Standing only counts as that in every few ticks there, the simulation did not know
+- Orbs that start to follow the player no longer disappear in the simulation for a moment. That ended runs in the last tunnel of misery
+- **Zigzag tunnels**: it sees the room between slopes and steers small waves through the middle of it, above 1000 TPS
+- Knows triggers that open something when they are touched, so in levels for two each player can open the lane of the other one
+- When the second player appears at a dual portal in a spot where it always dies, the first one goes through that portal another way
+- Saves macros as .gdr2, which Mega Hack opens directly: put the file into the replays folder next to GeometryDash.exe. .gdr and .gdr.json are still there, Mega Hack has to convert those
+- Macros are not one tick early in Mega Hack and xdBot anymore, and theirs not one tick late in Genie. Your old ones still work here
+- A macro with millions of clicks is a few MB now instead of over 100
+- The Pathfinder finds the best TPS of 2 player levels right after its first look, from all their gaps. When it is stuck it tries 960, 1920, 3840 and so on until one works, and then looks for the lowest one that still does
+- Above 1000 TPS a wave or a dash doesnt fly over the whole level anymore when it can slip out of the tip of a zigzag
+- Knows on which tick a trigger takes an orb, pad or portal away, and stays lined up with the level above 1000 TPS. It could be 2 units off, that is 25 ticks at 6000 TPS
 - When it raises the TPS it keeps the way it already found
 - The smooth camera shows both players in duals, each with an icon and a line of its own
 - The mod 8ro's Editor Utils can send you from the editor straight into a Pathfinder run

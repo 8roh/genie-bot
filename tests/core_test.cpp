@@ -1,9 +1,34 @@
 #include "../src/core.hpp"
+#include "../src/gdr2.hpp"
 #include "../src/solve.hpp"
 #include <cstdio>
 #include <cstdlib>
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using namespace genie;
+
+// .gdr2 files: everything comes back, the ticks count from 1 in there, and broken ones dont crash
+static void files() {
+    Macro m;
+    m.tps = 6000.5, m.legacy = true, m.seed = 0xfedcba9876543210ull, m.level = "Life goes on", m.levelID = 151553378;
+    m.inputs = {{0, 1, false, true}, {0, 1, false, false}, {0, 1, true, true} /* player 1 always comes first in a tick */, {90, 1, false, true}, {90, 1, false, true}, {1000000, 1, false, false}, {1000000, 1, true, false}};
+    m.path = {{0, 105, Macro::kNobody, Macro::kNobody}, {5.2f, 110.5f, 5.2f, -3.1f}};
+    auto const data = gdr2::write(m);
+    Macro back;
+    CHECK(!gdr2::read(data, back));
+    CHECK(back.inputs == m.inputs && back.tps == m.tps && back.seed == m.seed && back.legacy && back.level == m.level && back.levelID == m.levelID);
+    CHECK(back.path.size() == 2 && std::abs(back.path[1][1] - 110.5f) < .05f && back.path[0][2] == Macro::kNobody);
+    CHECK(data.substr(data.size() - 12, 1) == std::string(1, 1 << 1 | 1)); // first input: tick 1, down
+    for (size_t n = 0; n < data.size(); n++) { Macro cut; CHECK(gdr2::read(std::string_view(data).substr(0, n), cut)); }
+    std::mt19937 rng(1);
+    for (int i = 0; i < 20000; i++) { Macro junk; auto d = data; d[3 + rng() % (d.size() - 3)] = static_cast<char>(rng()); (void)gdr2::read(d, junk); }
+    // letting go of a button nobody holds does nothing, pressing it twice does
+    m.inputs = {{1, 1, false, false}, {2, 1, false, true}, {3, 1, false, true}, {4, 1, false, false}, {5, 1, false, false}, {5, 1, true, false}, {6, 3, false, true}, {7, 2, false, false}};
+    CHECK(withoutIdle(m.inputs).size() == 4);
+    CHECK(!gdr2::read(gdr2::write(m), back = {}) && back.inputs == withoutIdle(m.inputs)); // with the buttons to walk
+    CHECK(exactTps(3192) == 3192 && exactTps(31413) == kPairTps);
+    CHECK(nextTps(240) == 960 && nextTps(960) == 1920 && nextTps(1920) == 3840 && nextTps(40000) == kPairTps);
+    CHECK(tickOffset("genie", 0) == 0 && tickOffset("genie", kFormat) == 1 && tickOffset("xdBot", 0) == 1);
+}
 
 // A cube, spikes on the ground and one that moves up and down over it: the solver has to find a way, and it has to be right.
 static void solve() {
@@ -236,6 +261,13 @@ static void rules() {
     CHECK(s.p[0].rings[0] == 2 && s.p[0].rings[1] == 1);
     sim::Sim(w, s).tick(1);
     CHECK(s.p[0].dashing);
+    // in the frame where it starts to follow it is marked, but not on the list yet. it is still there
+    w.frames[0].follow = 0;
+    s = {};
+    s.p[0].mode = sim::Ship, s.p[0].x = 100, s.p[0].y = 250, s.p[0].released = true;
+    sim::Sim(w, s).tick(0);
+    CHECK(s.p[0].rings[0] == 2 && s.p[0].rings[1] == 1);
+    w.frames[0].follow = 1;
 
     // two black orbs on each other push a ufo down, only a third click in the same tick makes it jump instead
     for (int i : {1, 2}) w.objects[i].type = sim::BlackOrb, w.objects[i].flags = sim::Again, w.objects[i].x = w.objects[i].lastX = 100, w.objects[i].box = {82, 232, 118, 268};
@@ -365,6 +397,7 @@ static void rate() {
     for (int i : {0, 1}) pair.p[i].mode = sim::Wave, pair.p[i].y = i ? 400.f : 200.f, pair.p[i].speed = .9f, pair.p[i].wide = 10;
     int const sub = sim::subOf(24000);
     auto const both = std::make_shared<sim::World const>(sim::resampled(*two, 0, 280, 24000. / sub / 240, sub));
+    auto const start = pair;
     sim::Solver lanes(both, pair, {.threads = 2, .width = 96, .many = true, .unit = 24000.f / sub / 240});
     for (int i = 0; i < 4000 && lanes.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     std::printf("two lanes: x %.0f, %.1fM ticks\n", lanes.reached(), lanes.ticks() / 1e6);
@@ -372,6 +405,101 @@ static void rate() {
     lanes.stop();
     for (auto hold : lanes.inputs()) if (!pair.dead) sim::Sim(*both, pair).tick(hold);
     CHECK(!pair.dead && pair.p[0].x > 300 && pair.p[1].y > 300);
+    // the same, but the second one flies through a speed portal before that. it counts for both, so the first one needs another way
+    auto fast = std::make_shared<sim::World>(*both);
+    fast->objects.resize(6);
+    auto& boost = fast->objects[5];
+    boost.id = 5, boost.type = sim::Modifier, boost.special = 203, boost.col = 1, boost.row = 4, boost.x = boost.lastX = 100, boost.y = boost.lastY = 400, boost.box = {85, 310, 115, 490};
+    fast->nearby = fast->ids = {5, 1, 2, 3, 4}, fast->rects.clear();
+    for (int i : fast->ids) fast->rects.push_back(fast->objects[i].box);
+    for (auto& f : fast->frames) f.at = 0, f.others = 1, f.solids = 0, f.hazards = 4;
+    pair = start;
+    sim::Solver boosted(fast, pair, {.threads = 2, .width = 96, .many = true, .unit = 24000.f / sub / 240});
+    for (int i = 0; i < 4000 && boosted.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(boosted.result() == sim::Solver::Solved && boosted.route().empty());
+    boosted.stop();
+    for (auto hold : boosted.inputs()) if (!pair.dead) sim::Sim(*fast, pair).tick(hold);
+    CHECK(!pair.dead && pair.p[0].speed == 1.3f && pair.p[0].x > 300);
+    // nothing in the way, but there is a ufo portal high up that the first one has no reason to take: then the second one has to
+    auto fork = std::make_shared<sim::World>(*both);
+    auto& door = fork->objects[1];
+    door.type = sim::UfoPortal, door.flags = 0, door.col = 2, door.row = 3, door.x = door.lastX = 200, door.y = door.lastY = 340, door.box = {185, 320, 215, 360};
+    fork->nearby = fork->ids = {1}, fork->rects = {door.box}, fork->objects.resize(2);
+    for (auto& f : fork->frames) f.at = 0, f.others = 1, f.solids = f.hazards = 0;
+    pair = start, pair.p[0].y = pair.p[1].y = 230;
+    sim::Solver split(fork, pair, {.threads = 2, .width = 96, .many = true, .unit = 24000.f / sub / 240});
+    for (int i = 0; i < 4000 && split.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(split.result() == sim::Solver::Solved);
+    split.stop();
+    for (auto hold : split.inputs()) if (!pair.dead) sim::Sim(*fork, pair).tick(hold);
+    CHECK(!pair.dead && pair.p[0].mode == sim::Wave && pair.p[1].mode == sim::Ufo);
+    // the recorded player was 1.5 units further, so everything that triggers did came that much too early
+    auto early = *two;
+    for (auto& f : early.frames) f.x += 1.5f;
+    auto const shifted = sim::resampled(early, 0, 280, 24000. / sub / 240, sub);
+    auto late = start;
+    for (int t = 0; t < 40 * sub; t++) sim::Sim(shifted, late).tick(t % 2 ? 3 : 0);
+    CHECK(!late.dead && std::abs(shifted.frames[late.frame].x - late.p[0].x) < .7f);
+    // two small waves in a steep zigzag tunnel with 3.6 units of room. aiming at one height for a while ends at the next slope
+    auto zigzag = std::make_shared<sim::World>();
+    zigzag->end = 1000, zigzag->two = true, zigzag->heights.assign(12, {300}), zigzag->objects.resize(1);
+    auto put = [&](uint8_t type, uint8_t slope, uint32_t flags, sim::Rect box) {
+        auto& o = zigzag->objects.emplace_back();
+        o.id = static_cast<uint32_t>(zigzag->ids.size() + 1), o.type = type, o.slope = slope, o.flags = flags | sim::Extended, o.box = box;
+        o.x = o.lastX = (box.x0 + box.x1) * .5f, o.y = o.lastY = (box.y0 + box.y1) * .5f;
+        zigzag->ids.push_back(o.id), zigzag->nearby.push_back(o.id), zigzag->rects.push_back(type == sim::Slope ? box.scaled(2, 2) : box);
+    };
+    for (int i = 0; i < 6; i++) for (bool top : {false, true}) {
+        float const x = 100.f + i * 30, y = top ? 217.f : 200.f;
+        put(sim::Slope, top ? i % 2 ? 5 : 6 : i % 2 ? 4 : 7, i % 2 ? 0 : sim::Uphill, {x, y, x + 30, y + 60});
+    }
+    put(sim::Hazard, 0, 0, {100, -500, 280, 200}), put(sim::Hazard, 0, 0, {100, 277, 280, 900});
+    for (int t = 0; t < 300; t++) zigzag->frames.push_back({.others = 12, .hazards = 2, .x = t * 1.2983f});
+    pair = start;
+    for (auto& p : pair.p) p.mini = true, p.wide = 6, p.y = 208;
+    auto const steep = std::make_shared<sim::World const>(sim::resampled(*zigzag, 0, 280, 24000. / sub / 240, sub));
+    sim::Solver tunnel(steep, pair, {.threads = 2, .width = 96, .many = true, .unit = 24000.f / sub / 240});
+    for (int i = 0; i < 4000 && tunnel.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // out of a tip and then over everything is not the way, only a ufo may
+    auto open = std::make_shared<sim::World>(*steep);
+    for (auto& f : open->frames) f.hazards = 0;
+    sim::Solver hull(open, pair, {.threads = 1});
+    hull.stop();
+    auto over = pair.p[0];
+    over.x = 250, over.y = 300, over.mode = sim::Wave;
+    CHECK(hull.outside(over));
+    over.y = 230;
+    CHECK(!hull.outside(over));
+    over.y = 300, over.mode = sim::Ufo;
+    CHECK(!hull.outside(over));
+    std::printf("zigzag: x %.0f, %.1fM ticks\n", tunnel.reached(), tunnel.ticks() / 1e6);
+    CHECK(tunnel.result() == sim::Solver::Solved);
+    tunnel.stop();
+    for (auto hold : tunnel.inputs()) if (!pair.dead) sim::Sim(*steep, pair).tick(hold);
+    CHECK(!pair.dead && pair.p[0].x > 300 && pair.p[1].x > 300);
+    std::map<int, sim::State> flight; // the rate for a whole level, before any search
+    for (int t = 0; t < steep->ticks(); t++) { auto& at = flight[t] = pair; at.p[0].x = at.p[1].x = steep->frames[t].x; }
+    CHECK(sim::rateOfLevel(*steep, flight) == 0 && sim::rateOfLevel(*open, flight) == 0); // 3.6 units are enough for the usual ones
+    auto narrow = *steep;
+    for (auto& o : narrow.objects) if (o.type == sim::Slope && o.top()) o.box.y0 -= 3, o.box.y1 -= 3;
+    double const whole = sim::rateOfLevel(narrow, flight);
+    std::printf("whole level: %.0f tps\n", whole);
+    CHECK(whole > 960 && whole < 20000);
+    // a small spider upside down under a block: its movement gets lost in the rounding, so it only lands in every 8th tick. measured in the game
+    sim::World roof;
+    roof.objects.resize(2), roof.end = 1000, roof.heights.assign(12, {300});
+    auto& block = roof.objects[1];
+    block.id = 1, block.type = sim::Solid, block.x = block.lastX = 6000, block.y = block.lastY = 225, block.box = {5000, 210, 7000, 240}, block.flags = sim::Extended;
+    roof.nearby = roof.ids = {1}, roof.rects = {block.box}, roof.end = 9000;
+    for (int t = 0; t < 40; t++) roof.frames.push_back({.solids = 1, .x = 6000 + t * 1.2983f});
+    auto const under = sim::resampled(roof, 0, 38, 2, 106);
+    sim::State hangs;
+    hangs.freeCamera = true;
+    auto& hung = hangs.p[0];
+    hung.mode = sim::Spider, hung.mini = hung.down = hung.ground = hung.ground2 = true, hung.x = hung.lastX = 6000, hung.y = hung.lastY = 201.9f, hung.speed = 1.3f, hung.wide = hung.side();
+    std::vector<int> stood;
+    for (int t = 0; t < 400; t++) if (sim::Sim(under, hangs).tick(0); hung.vy == 0) stood.push_back(t);
+    CHECK(!hangs.dead && stood.size() > 40 && stood[30] - stood[29] == 8 && stood[31] - stood[30] == 8);
     double const tiny = least(300.6f, .05f); // way over what the search can try tick by tick
     std::printf("tiny gap: %.0f tps\n", tiny);
     CHECK(tiny > 2000 && tiny < 60000);
@@ -402,6 +530,38 @@ static void gate() {
     while (solver.result() == sim::Solver::Running) std::this_thread::yield();
     solver.stop();
     CHECK(solver.result() == sim::Solver::Solved && !fly(solver.route()).dead);
+
+    // a block in the lane of the first one that is gone after the second one touched a trigger in its own lane
+    auto lane = std::make_shared<sim::World>();
+    lane->two = true, lane->heights.assign(12, {300}), lane->objects.resize(3);
+    auto &open = lane->objects[1], &wall = lane->objects[2];
+    open.id = 1, open.type = sim::Switch, open.gate = 1, open.flags = sim::Extended, open.x = open.lastX = 100, open.y = open.lastY = 300, open.box = {92, 292, 108, 308};
+    wall.id = 2, wall.type = sim::Solid, wall.gate = 1, wall.flags = sim::Extended, wall.x = wall.lastX = 200, wall.y = wall.lastY = 105, wall.box = {185, 90, 215, 120};
+    lane->gates = {{1, 1, false, true}};
+    lane->nearby = lane->ids = {1, 2}, lane->rects = {open.box, wall.box};
+    for (int t = 0; t < 300; t++) lane->frames.push_back({.others = 1, .solids = 1, .x = t * 1.2983f});
+    for (int who : {-1, 0}) for (float y : {300.f, 600.f}) { // the one at 600 flies past the trigger
+        sim::State duo;
+        duo.dual = duo.freeCamera = true;
+        for (auto& q : duo.p) q.mode = sim::Wave, q.wide = 10;
+        duo.p[0].y = 95, duo.p[1].y = y, duo.p[1].x = 90;
+        for (int t = 0; t < 200 && !duo.dead; t++) sim::Sim(*lane, duo).tick(t % 2 ? 2 : 0, who);
+        CHECK(duo.dead == (who < 0 && y > 500)); // alone it counts on the other one
+    }
+
+    // a gravity portal that a trigger takes away before somebody gets there
+    for (float until : {150.f, 250.f}) {
+        sim::World gone;
+        gone.objects.resize(2), gone.heights.assign(12, {300}), gone.more.resize(1);
+        auto& flip = gone.objects[1];
+        flip.id = 1, flip.type = sim::GravityUp, flip.flags = sim::Extended | sim::Ends, flip.more = 0, gone.more[0].toX = until;
+        flip.x = flip.lastX = 200, flip.y = flip.lastY = 105, flip.box = {185, 90, 215, 120};
+        gone.nearby = gone.ids = {1}, gone.rects = {flip.box};
+        for (int t = 0; t < 300; t++) gone.frames.push_back({.others = 1, .x = t * 1.2983f});
+        auto one = s;
+        for (int t = 0; t < 150; t++) sim::Sim(gone, one).tick(0);
+        CHECK(!one.dead && one.p[0].down == (until > 200));
+    }
 
     // a trigger in the air that the recording relies on: the route has to jump through it
     auto air = std::make_shared<sim::World>();
@@ -480,6 +640,7 @@ static void triggers() {
 }
 
 int main() {
+    files();
     path();
     solve();
     trap();

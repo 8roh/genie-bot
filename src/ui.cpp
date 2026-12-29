@@ -238,7 +238,7 @@ class Menu : public Popup {
     static constexpr float kWidth = 338, kHeight = 228; // of the tab's content
     static constexpr float kLeft = 10, kRight = 178, kColumn = 150; // two columns inside a card
     static inline Menu* s_menu = nullptr;
-    static inline bool s_packed = Mod::get()->getSavedValue<bool>("packed");
+    static inline std::string s_ending = Mod::get()->getSavedValue<std::string>("macro-ending", ".gdr2"); // what Save writes
     static inline bool s_look = false;  // the look settings are unfolded
     static inline int s_tab = 0, s_macroPage = 0, s_inputPage = 0;
 
@@ -590,10 +590,9 @@ class Menu : public Popup {
         }
     }
 
-    static char const* ending() { return s_packed ? ".gdr" : ".gdr.json"; }
     void save() {
-        auto r = saveMacro(s_name, s_packed);
-        s_status = r ? "Saved " + s_name + ending() : r.unwrapErr();
+        auto r = saveMacro(s_name, s_ending);
+        s_status = r ? "Saved " + s_name + s_ending + (s_ending == ".gdr" ? ", Mega Hack has to convert it first" : "") : r.unwrapErr();
         m_dirty = true;
     }
 
@@ -614,20 +613,20 @@ class Menu : public Popup {
         card(52, "Macro", [] { return s_status; });
         if (s_name.empty()) s_name = g.macro.level;
         input(kLeft, 124, s_name, "Name of the macro", CommonFilter::Name, [](std::string const& s) { s_name = s; });
-        button(ending(), 141, 62, [this] { // what Save writes
-            Mod::get()->setSavedValue("packed", s_packed = !s_packed);
+        button(s_ending.c_str(), 141, 62, [this] {
+            Mod::get()->setSavedValue("macro-ending", s_ending = s_ending == ".gdr2" ? ".gdr" : s_ending == ".gdr" ? ".gdr.json" : ".gdr2");
             m_dirty = true;
         });
         button("Save", 209, 58, [this] {
-            if (!std::filesystem::exists(macroDir() / (s_name + ending()))) return save();
-            createQuickPopup("Overwrite", fmt::format("<cy>{}{}</c> exists already. Replace it?", s_name, ending()), "Cancel", "Replace", [this](auto, bool yes) { if (yes && s_menu == this) save(); });
+            if (!std::filesystem::exists(macroDir() / (s_name + s_ending))) return save();
+            createQuickPopup("Overwrite", fmt::format("<cy>{}{}</c> exists already. Replace it?", s_name, s_ending), "Cancel", "Replace", [this](auto, bool yes) { if (yes && s_menu == this) save(); });
         }, !g.macro.inputs.empty(), true);
         button("Folder", 273, 55, [] { file::openFolder(macroDir()); });
 
         std::vector<std::filesystem::path> files;
         std::error_code ec;
         for (auto& e : std::filesystem::directory_iterator(macroDir(), ec))
-            if (e.path().extension() == ".json" || e.path().extension() == ".gdr") files.push_back(e.path());
+            if (e.path().extension() == ".json" || e.path().extension() == ".gdr" || e.path().extension() == ".gdr2") files.push_back(e.path());
         card(82, "Saved macros");
         if (files.empty()) {
             row(8);
@@ -638,8 +637,8 @@ class Menu : public Popup {
         m_y -= 21;
         for (int i = s_macroPage * 4; i < std::min<int>(files.size(), s_macroPage * 4 + 4); i++) {
             auto name = utils::string::pathToString(files[i].filename());
-            auto base = name.substr(0, name.rfind(name.ends_with(".gdr.json") ? ".gdr.json" : name.ends_with(".gdr") ? ".gdr" : ".json"));
-            if (!name.ends_with(".gdr")) name = base; // the usual ones without the ending
+            auto base = name.substr(0, name.rfind(name.ends_with(".gdr.json") ? ".gdr.json" : name.ends_with(".json") ? ".json" : ".gdr"));
+            if (name.ends_with(".gdr2")) name = base; // the usual ones without the ending
             button(name, i % 2 ? 173 : kLeft, 155, [this, name, base, path = files[i]] {
                 if (g.mode != Mode::Off) setMode(Mode::Off);
                 auto r = loadMacro(path);

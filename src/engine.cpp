@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "gdr2.hpp"
 #include "record.hpp"
 #include "snap.hpp"
 #include "solve.hpp"
@@ -39,6 +40,11 @@ static constexpr int kStepPatchSkip = 0x43;
 static int s_steps = 1;
 static double s_delta = 0;          // level time for this update call
 static double s_carry = 0;
+#ifdef GENIE_SELFTEST
+static bool s_likeMegahack = false;
+static size_t s_nextClick = 0;
+static int s_shift = 0;
+#endif
 static bool s_driving = false;      // our update hook is calling the original
 static Patch* s_patch = nullptr;
 
@@ -170,6 +176,7 @@ struct Pilot {
     std::vector<uint8_t> route;         // buttons by tick, see sim::State::hold
     sim::Solver::Path want, best; // where the sim expects both players (+ their vy), per tick. best = the plan that got furthest
     std::map<int, sim::State> real;     // states of the running flight, up to `lost`
+    std::map<int, sim::State> scouted;  // of the first look at the level, all of it
     int lost = -1;                      // tick where it left the route: route was over, player died or just wasnt there
     bool died = false, second = false;  // there; it was the second player that was elsewhere
     std::shared_ptr<sim::World> world;
@@ -210,7 +217,7 @@ struct Pilot {
     // triggers you can touch are annoying, what they do depends on the run. so when its stuck, try avoiding / hitting the ones nearby
     std::set<GameObject*> touched, visit, tried, oldAvoid, oldVisit; // by the last flight / on purpose / since it got further / before the last change
     float stuck = -1e9f, cut = 0;       // how far it got at best, and where the last changed one is
-    std::array<bool, 4> must{};         // see sim::World::gates
+    std::array<bool, sim::kGates> must{};         // see sim::World::gates
 };
 
 struct AutoBot {
@@ -783,12 +790,18 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             if (s_check) a.checkStates.push_back(a.tape.state(true));
 #endif
             if (a.pilot.phase == Pilot::Fly && a.pilot.lost < 0) pilotTick();
+            else if (a.pilot.phase == Pilot::Fly && a.pilot.route.empty() && a.tape.w.two && g.frame % 32 == 0) a.pilot.scouted.emplace(g.frame, a.tape.state(true));
             a.tape.before = {m_player1->getPositionX(), m_player2 ? m_player2->getPositionX() : 0};
             a.tape.beforeY = {m_player1->getPositionY(), m_player2 ? m_player2->getPositionY() : 0};
             a.tape.locked = static_cast<uint8_t>(m_player1->m_controlsDisabled | (m_player2 && m_player2->m_controlsDisabled) << 1);
         }
         if (s_driving && s_subStep++ % g.substeps() == 0) onTick();
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+#ifdef GENIE_SELFTEST
+        // .like-megahack: clicks when Mega Hack 9.1.3 would play them, that is after the tick was counted and by half of that counter
+        if (s_likeMegahack && g.mode == Mode::Play && s_driving)
+            for (int const now = *reinterpret_cast<unsigned*>(reinterpret_cast<char*>(this) + 0x3e8) >> 1; s_nextClick < g.macro.inputs.size() && g.macro.inputs[s_nextClick].frame + s_shift <= now; s_nextClick++) press(this, g.macro.inputs[s_nextClick]);
+#endif
     }
 
     int checkCollisions(PlayerObject* p, float dt, bool ignoreDamage) {
@@ -821,6 +834,11 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     }
 
     void onTick() {
+#ifdef GENIE_SELFTEST
+        // .watch=<tick>: where both players are in the 200 ticks around it, to compare with the simulation
+        if (static int const watch = std::atoi(Mod::get()->getLaunchArgument("watch").value_or("0").c_str()); watch && std::abs(g.frame - watch) < 100)
+            for (auto p : {m_player1, m_player2}) log::info("watch {} p{} x {:.4f} y {:.4f} vy {:.4f} ground {}{} down {} orbs {}", g.frame, p == m_player2 ? 2 : 1, p->getPositionX(), p->getPositionY(), p->m_yVelocity, p->m_isOnGround, p->m_isOnGround2, p->m_isUpsideDown, p->m_touchingRings->count());
+#endif
         int const f = g.frame++;
         if (g.mode != Mode::Off) // same tick = same randomness, no matter how we got here
             GameToolbox::fast_srand(g.macro.seed * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(f));
@@ -831,6 +849,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
 
         if (g.mode == Mode::Auto) return autoTick(f);
+#ifdef GENIE_SELFTEST
+        if (s_likeMegahack && g.mode == Mode::Play) return;
+#endif
         if (g.mode == Mode::Play || (g.mode == Mode::Record && g.overdub >= 0)) {
             // copy it AND keep the index, the list can grow while were in here
             for (size_t i = g.macro.indexAt(f); i < g.macro.inputs.size() && g.macro.inputs[i].frame == f; i++) {
@@ -1834,12 +1855,13 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     void pilotRate(double least) {
         auto& p = a.pilot;
         bool const measured = least > g.tps;
-        double const before = std::exchange(g.tps, measured ? least : g.tps < kGapTps ? kGapTps : kPairTps /* everything below was measured */);
-        int const at = static_cast<int>(p.solver->reached() / m_levelLength * 100);
+        double const before = std::exchange(g.tps, measured ? least : nextTps(g.tps));
+        float const x = p.solver ? p.solver->reached() : 0;
+        int const at = static_cast<int>(x / m_levelLength * 100);
         g.macro.tps = g.tps;
-        g.tpsReason = measured ? fmt::format("{:.0f}: the lowest that fits a click into the gap at {} %, {:.0f} was too slow", g.tps, at, before) : fmt::format("{:.0f}: stuck at {} % with {:.0f}", g.tps, at, before);
-        log::info("pilot: {} TPS now, {}, stuck at x {:.0f}", g.tps, measured ? "measured" : "guessed", p.solver->reached());
-        pilotWant(p.solver->inputs());
+        g.tpsReason = !p.solver ? fmt::format("{:.0f}: what the tightest gaps of the level need", g.tps) : measured ? fmt::format("{:.0f}: the lowest that fits a click into the gap at {} %, {:.0f} was too slow", g.tps, at, before) : fmt::format("{:.0f}: stuck at {} % with {:.0f}", g.tps, at, before);
+        log::info("pilot: {} TPS now, {}, stuck at x {:.0f}", g.tps, measured ? "measured" : "guessed", x);
+        if (p.solver) pilotWant(p.solver->inputs());
         decltype(p.best) best(static_cast<size_t>(p.best.size() * g.tps / before)); // the way there still shows where to go
         for (size_t t = 0; t < best.size(); t++) best[t] = p.best[std::min(p.best.size() - 1, static_cast<size_t>(t * before / g.tps))];
         long long const ticks = p.ticks;
@@ -1971,6 +1993,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 p.world->others = p.olds;
             }
             log::info("pilot: recorded {} ticks, {} objects, {} other recordings", p.world->ticks(), p.world->objects.size(), p.olds.size());
+            if (auto const scouted = std::exchange(p.scouted, {}); g.autoTps && !p.raised && p.route.empty())
+                if (double const needs = exactTps(sim::rateOfLevel(*p.world, scouted)); needs > g.tps) return pilotRate(needs);
             { // does the sim get it now, with the new recording?
                 auto const end = std::prev(p.real.upper_bound(p.lost));
                 auto const it = std::prev(p.real.upper_bound(std::max(0, p.lost - static_cast<int>(g.tps))));
@@ -2558,6 +2582,9 @@ struct $modify(GeniePlay, PlayLayer) {
         g.frame = 0;
         s_subStep = 0;
         s_carry = 0;
+#ifdef GENIE_SELFTEST
+        s_likeMegahack = Mod::get()->getLaunchFlag("like-megahack"), s_nextClick = 0, s_shift = Mod::get()->getLaunchFlag("old-frames") ? 0 : kFirstTick; // .old-frames has to fail
+#endif
         if (wasCheated) m_level->m_attempts = attempts;
         // practice keeps the mark, its still the same cheated run
         g.cheated = g.cheating() || (s_loaded && wasCheated);

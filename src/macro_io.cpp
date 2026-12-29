@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "gdr2.hpp"
 #include "msgpack.hpp"
 #include <Geode/utils/file.hpp>
 
@@ -12,37 +13,40 @@ std::filesystem::path macroDir() {
     return dir;
 }
 
-// GDR, which most other bots can open too, as .gdr.json or packed as .gdr. The "genie" part is ours, they just skip it.
-Result<> saveMacro(std::string const& name, bool packed) {
+// GDR, which most other bots can open too: .gdr2, or the older .gdr.json, also packed as .gdr. The "genie" part is ours, they just skip it.
+Result<> saveMacro(std::string const& name, std::string const& ending) {
+    bool const packed = ending == ".gdr";
     std::string safe;
     for (char c : name) safe += std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '-' || c == '_' ? c : '_';
     if (safe.find_first_not_of(' ') == std::string::npos) return Err("Give the macro a name");
 
-    auto asJson = [](Input const& i) { return matjson::makeObject({{"frame", i.frame}, {"btn", i.button}, {"2p", i.p2}, {"down", i.down}}); };
+    auto asJson = [](Input const& i) { return matjson::makeObject({{"frame", i.frame + kFirstTick}, {"btn", i.button}, {"2p", i.p2}, {"down", i.down}}); };
+    auto const list = withoutIdle(g.macro.inputs);
     auto inputs = matjson::Value::array();
-    if (!packed) for (auto& i : g.macro.inputs) inputs.push(asJson(i)); // shortcut: gigabytes with millions of inputs, those fit into .gdr only
+    if (ending == ".gdr.json") for (auto& i : list) inputs.push(asJson(i)); // shortcut: gigabytes with millions of inputs, those fit into .gdr only
     auto flight = matjson::Value::array(); // four numbers per point, in tenths
     for (auto& point : g.macro.path) for (float v : point) flight.push(static_cast<int>(std::lround(v * 10)));
-    int const last = g.macro.inputs.empty() ? 0 : g.macro.inputs.back().frame;
+    int const last = list.empty() ? 0 : list.back().frame + kFirstTick;
     auto json = matjson::makeObject({
         {"gameVersion", 2.2081}, {"version", 1.0}, {"description", ""}, {"author", ""},
         {"duration", last / g.macro.tps}, {"framerate", g.macro.tps},
         {"seed", static_cast<int64_t>(g.macro.seed)}, {"coins", 0}, {"ldm", false},
-        {"bot", matjson::makeObject({{"name", "genie"}, {"version", Mod::get()->getVersion().toNonVString()}})},
+        {"bot", matjson::makeObject({{"name", "genie"}, {"version", std::to_string(kFormat)}})},
         {"level", matjson::makeObject({{"id", g.macro.levelID}, {"name", g.macro.level}})},
         {"genie", matjson::makeObject({{"legacyPhysics", g.macro.legacy}, {"path", flight}})},
     });
     if (!packed) json["inputs"] = inputs;
     // write beside the target, then swap, so a crash cannot leave half a macro
-    auto path = macroDir() / (safe + (packed ? ".gdr" : ".gdr.json"));
+    auto path = macroDir() / (safe + ending);
     auto tmp = macroDir() / (safe + ".tmp");
     std::string data;
-    if (packed) {
+    if (ending == ".gdr2") data = gdr2::write(g.macro);
+    else if (packed) {
         msgpack::size(data, json.size() + 1, 0x80, 15, 0xde);
         for (auto& x : json) msgpack::text(data, x.getKey().value_or("")), msgpack::pack(data, x);
         msgpack::text(data, "inputs");
-        msgpack::size(data, g.macro.inputs.size(), 0x90, 15, 0xdc);
-        for (auto& i : g.macro.inputs) msgpack::pack(data, asJson(i));
+        msgpack::size(data, list.size(), 0x90, 15, 0xdc);
+        for (auto& i : list) msgpack::pack(data, asJson(i));
     }
     else data = json.dump(matjson::NO_INDENTATION);
     GEODE_UNWRAP(file::writeBinary(tmp, ByteVector(data.begin(), data.end())));
@@ -55,9 +59,13 @@ Result<> saveMacro(std::string const& name, bool packed) {
 Result<> loadMacro(std::filesystem::path const& path) {
     GEODE_UNWRAP_INTO(auto const bytes, file::readBinary(path));
     std::string_view const data(reinterpret_cast<char const*>(bytes.data()), bytes.size());
-    if (data.starts_with("GDR")) return Err("This is a GDR 2 file, Genie only reads the older .gdr for now");
     matjson::Value json;
     Macro m;
+    if (data.starts_with("GDR")) {
+        if (auto const wrong = gdr2::read(data, m)) return Err(wrong);
+        g.macro = std::move(m);
+        return Ok();
+    }
     bool valid = true;
     auto add = [&](matjson::Value const& i) {
         Input in{
@@ -82,6 +90,7 @@ Result<> loadMacro(std::filesystem::path const& path) {
     if (!json["inputs"].isArray()) return Err("This is not a GDR macro");
     for (auto& i : json["inputs"]) add(i);
     if (!valid) return Err("The macro contains an invalid input");
+    if (int const offset = tickOffset(json["bot"]["name"].asString().unwrapOr(""), std::atoi(json["bot"]["version"].asString().unwrapOr("").c_str()))) for (auto& i : m.inputs) i.frame = std::max(0, i.frame - offset);
     m.sort();
     if (auto const& flight = json["genie"]["path"]; flight.isArray()) {
         std::array<float, 4> point{};
