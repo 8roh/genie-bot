@@ -1,5 +1,6 @@
 # v0.1.0-alpha
 
+- Playing a macro that clicks orbs thousands of times a second no longer freezes the game
 - Auto Bot is called **Pathfinder** now
 - **Tries other routes**: when it is stuck at a wall, it goes back to where another way split off and takes that one, also when it is harder
 - **Clicks as often as it needs to in one frame**: orbs stacked on each other and the jump after them were impossible for it, it stopped after two clicks

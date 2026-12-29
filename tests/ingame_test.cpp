@@ -443,7 +443,7 @@ struct $modify(MenuLayer) {
         s_limit = intArg("limit", 60);
         g.legacy = Mod::get()->getLaunchFlag("legacy");
         g.tps = intArg("tps", 240);
-        g.trajectory = true;
+        g.trajectory = g.tps < 10000; // predicts that many ticks in every frame
         g.autoTps = !Mod::get()->getLaunchArgument("tps");
         Loader::get()->queueInMainThread([] {
             auto level = GameLevelManager::get()->getMainLevel(s_level, false);
@@ -487,7 +487,12 @@ struct $modify(CCScheduler) {
             if (state == 0) {
                 state = 1, s_start = std::chrono::steady_clock::now();
                 g.macro = {};
-                if (proof && !loadMacro(std::filesystem::path(*proof))) finish("FAIL: no macro");
+                if (proof && proof->ends_with(".txt")) { // millions of inputs, too slow as json: the tps, then "<frame> <down> <player 2>"
+                    std::ifstream in(*proof);
+                    in >> g.macro.tps;
+                    for (int frame, down, second; in >> frame >> down >> second;) g.macro.inputs.push_back({frame, 1, second != 0, down != 0});
+                    if (g.macro.inputs.empty()) finish("FAIL: no macro");
+                } else if (proof && !loadMacro(std::filesystem::path(*proof))) finish("FAIL: no macro");
                 g.speed = intArg("speed", 6);
                 setMode(Mode::Play);
                 pl->resetLevel();
@@ -501,6 +506,7 @@ struct $modify(CCScheduler) {
                 finish(fmt::format("PASS: got to x {:.0f} of {:.0f}, {} inputs", std::max(x, furthest), pl->m_levelLength, g.macro.inputs.size()));
             }
             furthest = std::max(furthest, x);
+            if (static int said = 0; proof && static_cast<int>(elapsed() / 5) != said) said = static_cast<int>(elapsed() / 5), log::info("proof: {:.0f} s, tick {}, x {:.0f}", elapsed(), g.frame, x);
             if (elapsed() > s_limit) finish(fmt::format("TIMEOUT at x {:.0f}", x));
             return;
         }

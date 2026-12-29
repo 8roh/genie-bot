@@ -2357,13 +2357,22 @@ struct $modify(EnhancedGameObject) {
         return EnhancedGameObject::hasBeenActivatedByPlayer(p);
     }
 };
+// a macro can click an orb in every tick. above 1000 TPS thats more circles and trail points than the game can hold, it froze
+static bool tooSoon(int& last, double perSecond) {
+    if (g.mode != Mode::Play || g.tps <= 1000) return false;
+    if (g.frame >= last && g.frame - last < g.tps / perSecond) return true;
+    last = g.frame;
+    return false;
+}
+static int s_lastCircle = -1000000, s_lastEffect = -1000000;
 struct $modify(RingObject) {
     void powerOnObject(int state) { if (!g.simulating) RingObject::powerOnObject(state); }
     void triggerActivated(float x) { if (!g.simulating) RingObject::triggerActivated(x); }
-    void spawnCircle() { if (!g.simulating && g.mode != Mode::Auto) RingObject::spawnCircle(); }
+    void spawnCircle() { if (!g.simulating && g.mode != Mode::Auto && !tooSoon(s_lastCircle, 60)) RingObject::spawnCircle(); }
 };
 struct $modify(HardStreak) {
-    void addPoint(CCPoint p) { if (!g.simulating && g.mode != Mode::Auto) HardStreak::addPoint(p); } // grows with every flip
+    struct Fields { int last = -1000000; };
+    void addPoint(CCPoint p) { if (!g.simulating && g.mode != Mode::Auto && !tooSoon(m_fields->last, 480)) HardStreak::addPoint(p); } // grows with every flip
 };
 struct $modify(PlayerObject) {
     // we restore states in practice mode, gds auto checkpoints would get in the way
@@ -2376,7 +2385,7 @@ struct $modify(PlayerObject) {
         PlayerObject::checkSnapJumpToObject(o);
         o->m_obPosition = drawn;
     }
-    static bool quiet() { return g.simulating || g.mode == Mode::Auto; } // thousands of attempts would fill the screen
+    static bool quiet() { return g.simulating || g.mode == Mode::Auto || tooSoon(s_lastEffect, 60); } // thousands of attempts would fill the screen
     void spawnCircle() { if (!quiet()) PlayerObject::spawnCircle(); }
     void spawnDualCircle() { if (!quiet()) PlayerObject::spawnDualCircle(); }
     void spawnScaleCircle() { if (!quiet()) PlayerObject::spawnScaleCircle(); }
