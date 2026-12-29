@@ -234,6 +234,7 @@ struct Player {
     uint32_t snapped = 0, standing = 0, slopeOn = 0, slope2 = 0, maybeSlope = 0, slopeId = 0, lastTop = 0, lastBottom = 0;
     std::array<uint32_t, 8> rings{}; // orbs that it touched in the last two ticks, oldest first. shortcut: one per click that fits into a tick, see extra(). jumping out of 8 on one spot needs another bit
     uint8_t ringsNow = 0;            // which of them in the last one
+    bool operator==(Player const&) const = default;
     bool flies() const { return mode == Ship || mode == Ufo || mode == Wave || mode == Swing; }
     float side() const { return (mode == Wave ? 10.f : mode == Spider ? 27.f : 30.f) * (mini ? .6f : 1.f); }
     int sign() const { return down ? -1 : 1; }
@@ -245,6 +246,7 @@ struct Been {
     std::array<uint64_t, 16> bits{};
     uint32_t from = 0; // those before it are behind the player
     static constexpr uint32_t kMany = 16 * 64;
+    bool operator==(Been const&) const = default;
     uint64_t bit(uint32_t rank) const { return 1ull << rank % 64; }
     bool has(uint32_t rank) const { return rank >= from && bits[rank % kMany / 64] & bit(rank); }
     void set(uint32_t rank) { if (rank >= from) bits[rank % kMany / 64] |= bit(rank); }
@@ -277,6 +279,7 @@ struct State {
     std::array<uint32_t, 8> kept{}, keptNow{}; // those that work again, while it is inside
     uint32_t killer = 0;
     std::array<std::array<uint8_t, kGates>, 2> clicks{}; // on the orbs of World::gates, by player
+    bool operator==(State const&) const = default;
 };
 
 inline double round3(double v) {

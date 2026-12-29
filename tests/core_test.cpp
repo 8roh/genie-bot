@@ -335,6 +335,81 @@ static void rules() {
     CHECK(spider.p[0].down && std::abs(spider.p[0].y - 286.5f) < 1);
 }
 
+// Clicks that do nothing go away, gaps that nobody fits through are found, and the rate for a whole level
+static void cleanup() {
+    auto world = [](float at, float gap) { // two spikes above each other at x 200
+        sim::World w;
+        w.objects.resize(3), w.end = 1000, w.two = true;
+        w.heights.assign(12, {300});
+        for (int i : {1, 2}) {
+            auto& o = w.objects[i];
+            o.id = i, o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = o.lastY = 300;
+            o.box = i == 1 ? sim::Rect{199, at - gap / 2 - 2000, 201, at - gap / 2} : sim::Rect{199, at + gap / 2, 201, at + gap / 2 + 2000};
+        }
+        w.nearby = {1, 2}, w.rects = {w.objects[1].box, w.objects[2].box}, w.ids = {1, 2};
+        for (int t = 0; t < 300; t++) w.frames.push_back({.hazards = 2, .x = t * 1.2983f});
+        return w;
+    };
+    auto two = std::make_shared<sim::World>(world(320, 40));
+    sim::State s;
+    s.freeCamera = s.dual = true;
+    for (auto& p : s.p) p.mode = sim::Wave, p.y = 300, p.speed = .9f;
+    std::mt19937 random(5);
+    std::vector<uint8_t> way;
+    for (sim::State now = s; way.size() < 290;) { // the first one stays near the gap, the second one just flips around
+        way.push_back(static_cast<uint8_t>((now.p[0].y < 320) | (now.p[1].y + static_cast<float>(random() % 9) - 4 < 320) << 1));
+        sim::Sim(*two, now).tick(way.back());
+        CHECK(!now.dead);
+    }
+    auto clicks = [](std::vector<uint8_t> const& in, int k) { int n = 0; for (size_t t = 0, held = 0; t < in.size(); held = in[t++] >> k & 1) n += held != static_cast<size_t>(in[t] >> k & 1); return n; };
+    sim::Solver idle(two, s, {.threads = 1});
+    idle.stop();
+    auto const few = idle.shortened(way, true, 5);
+    std::printf("clicks %d and %d, shortened %d and %d\n", clicks(way, 0), clicks(way, 1), clicks(few, 0), clicks(few, 1));
+    CHECK(few.size() == way.size() && clicks(way, 1) > 60 && clicks(few, 0) <= 8 && clicks(few, 1) <= 8);
+    sim::State now = s;
+    for (auto hold : few) sim::Sim(*two, now).tick(hold);
+    CHECK(!now.dead && now.p[1].x > 300);
+
+    s.dual = false, s.p[0].mode = sim::Ship, s.p[0].x = 130, s.frame = 100;
+    CHECK(!sim::tooSmall(world(300, 30.1f), s, 150));
+    auto const small = sim::tooSmall(world(300, 29.95f), s, 150);
+    CHECK(small && std::abs(small->room - 29.95f) < .01f && small->size == 30 && std::abs(small->x - 200) < 3);
+    CHECK(!sim::tooSmall(world(300, 29.95f), s, 40)); // too far away to say anything
+    // on top of a block it may be smaller than the player, that one only gets pushed out. many ticks in a step: it is said to be unreachable when they are not counted
+    auto pushed = world(332, 24);
+    pushed.objects[1].type = sim::Solid, pushed.sub = 12;
+    for (auto& f : pushed.frames) f.dt = 60 / 3192.f;
+    CHECK(!sim::tooSmall(pushed, s, 150));
+    s.p[0].mini = true;
+    CHECK(!sim::tooSmall(world(300, 29.95f), s, 150));
+}
+
+// Spams a green orb with a ship or swing to stay at one height above 1000 TPS. It fell through all of them: one tick after the click that goes the wrong way
+static void green() {
+    for (auto mode : {sim::Ship, sim::Swing}) {
+        auto w = std::make_shared<sim::World>();
+        w->objects.resize(2), w->end = 4000, w->two = true, w->sub = 12;
+        w->heights.assign(80, {300});
+        auto& o = w->objects[1];
+        o.id = 1, o.type = sim::GreenOrb, o.flags = sim::Again | sim::Extended, o.x = o.lastX = 500, o.y = o.lastY = 300, o.box = {-500, 0, 3500, 600};
+        w->nearby = {1}, w->rects = {o.box}, w->ids = {1};
+        for (int t = 0; t < 280; t++) w->frames.push_back({.others = 1, .x = t * 1.2983f, .dt = 60 / 3192.f});
+        sim::State s;
+        s.freeCamera = s.dual = true;
+        for (auto& p : s.p) p.mode = mode, p.y = 300, p.speed = .9f;
+        sim::Solver solver(w, s, {.threads = 1});
+        solver.stop();
+        float off = 0;
+        for (int t = 0, ticks = 0; t < 3192; t++) {
+            sim::Sim(*w, s).tick(solver.steer(s, 0, 300.4f, 0, 0, ticks), 0);
+            off = std::max(off, std::abs(s.p[0].y - 300.4f));
+        }
+        std::printf("green orb: %.2f off\n", off);
+        CHECK(!s.dead && off < 1);
+    }
+}
+
 // A wave goes up or down 1.3 units in every tick, so at some heights a tight gap can not be reached at 240.
 static void rate() {
     auto least = [](float at, float room) {
@@ -354,7 +429,13 @@ static void rate() {
         auto const twice = sim::resampled(w, 10, 110, 2.5);
         CHECK(twice.ticks() == 250 && std::abs(twice.frames[5].x - w.frames[12].x) < .01f && std::abs(twice.frames[7].dt - .1f) < 1e-5f);
         std::atomic<bool> const stop = false;
-        return sim::leastTps(w, s, 250, 240, room < 1 ? 1e6 : 960, {.threads = 2, .width = 64}, stop, &s, 250);
+        double const exact = sim::leastTps(w, s, 250, 240, room < 1 ? 1e6 : 960, {.threads = 2, .width = 64}, stop, &s, 250);
+        if (room >= 1) { // the quick look says 960 when that is enough, and then the lowest one for the whole level
+            double const rough = sim::leastTps(w, s, 250, 240, 960, {.threads = 2, .width = 64}, stop, &s, 250, nullptr, true);
+            CHECK(exact > 240 ? rough == 960 : rough == exact || rough == 960); // it does not try 240 for as long
+            if (exact > 240) { double const whole = sim::lowestTps(w, s, 240, 240, 960, 1e6, {.threads = 2, .width = 64}, stop); CHECK(whole > 240 && whole < 700); }
+        }
+        return exact;
     };
     CHECK(least(300, 20) == 240);
     double low = 1e9, high = 0;
@@ -666,6 +747,8 @@ int main() {
     triggers();
     mirrored();
     rules();
+    cleanup();
+    green();
     rate();
     gate();
     above();

@@ -49,7 +49,7 @@ class Solver {
 public:
     enum Result { Running, Solved, Failed };
     using Path = std::vector<std::array<float, 6>>; // x, y and speed up of both players before every tick
-    struct Options { int threads = 4, width = 384, most = 24576; int patience = 120 /* seconds without getting further, for `any` */; uint64_t seed = 1; bool any = false /* route is fine for two players when the one with all the portals does not work out */, few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ std::vector<uint8_t> old; /* like `rest`, but by tick and for glide() */ std::array<std::vector<float>, 2> aims; /* what steered() said about it */ };
+    struct Options { int threads = 4, width = 384, most = 24576; int patience = 120 /* seconds without getting further, for `any` */; uint64_t seed = 1; bool any = false /* route is fine for two players when the one with all the portals does not work out */, few = false /* clicks, as long as nothing is in the way: finds rare ways less often */, aside = false /* looks for other lanes when one ends in a wall, see aside(). takes time away from the wider search */, many = false /* clicks in one tick, as often as there are orbs instead of twice */; float unit = 1 /* ticks per 1/240 s */; int until = 1 << 30 /* frame that is behind enough */; void (*onThread)() = nullptr; /* called on each */ void (*log)(int, int) = nullptr; std::vector<uint8_t> rest; /* the buttons of a finished plan from the start state on, maybe most of it still works */ Path guide; /* an earlier way that got far, some always stay close to it */ std::vector<uint8_t> old; /* like `rest`, but by tick and for glide() */ std::array<std::vector<float>, 2> aims; /* what steered() said about it */ bool shorten = true; /* a solved one, see shortened() */ };
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
@@ -70,6 +70,7 @@ public:
     Result result() const { return state.load(); }
     float reached() const { return furthest.load(); }   // x
     int lasted() const { return survived.load(); }      // ticks
+    State nearest() const { std::lock_guard lock(nearestM); return front0; } // the one that is the furthest right now, also while it runs
     long long ticks() const { return simulated.load(); }
     int backs() const { return returns.load(); }
     int width() const { return widthNow.load(); }
@@ -122,6 +123,73 @@ public:
         return {sim.shared, sim.sealed, 1};
     }
     struct Goals { std::array<float, 8> y; size_t n = 0; };
+    // The same way with fewer clicks. The search presses at random where it makes no difference, a cube in the air for example or a wave in a wide lane, and
+    // most of that is on the player who has nothing to do. Tries it without some of them, and with several short holds as a long one: a wave ends
+    // at the same height then. It has to be back on its way after that, or `end` = the way gets to the end, still get there, through the same portals.
+    std::vector<uint8_t> shortened(std::vector<uint8_t> way, bool end, double seconds) const {
+        auto const until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+        auto late = [&] { return std::chrono::steady_clock::now() > until; };
+        auto start = [&] { State s = first; s.dead = s.done = false; return s; };
+        auto alike = [](State a, State const& b) { // the same but for rounding
+            a.lag = b.lag;
+            for (int j : {0, 1}) {
+                auto &p = a.p[j];
+                auto const& q = b.p[j];
+                if (std::abs(p.x - q.x) > .001f || std::abs(p.y - q.y) > .002f || std::abs(p.vy - q.vy) > .002) return false;
+                p.x = q.x, p.y = q.y, p.lastX = q.lastX, p.lastY = q.lastY, p.vy = q.vy, p.angle = q.angle, p.spin = q.spin, p.drawnX = q.drawnX, p.drawnY = q.drawnY;
+            }
+            return a == b;
+        };
+        size_t const same = static_cast<size_t>(w->sub) * 8; // ticks until it has to be the same again
+        auto const before = way;
+        State s = start();
+        for (size_t t = 0; t < way.size() && !s.dead && !s.done && !late(); t++) {
+            for (int k = 0; k < 1 + w->two; k++) {
+                auto const mine = static_cast<uint8_t>(0b01010101 << k), down = static_cast<uint8_t>(1 << k);
+                uint8_t const held = (t ? way[t - 1] : s.hold) & down;
+                for (int size : {32, 8, 4, 2, 1}) for (bool join : {false, true}) for (bool more = true; more && (way[t] & mine) != held && !(join && size < 2) && !late();) {
+                    size_t to = t, other = 0; // the button is like before again from there on, and how long it was not
+                    for (int n = 0; to < way.size() && n < size; n++) {
+                        while (to < way.size() && (way[to] & mine) == held) to++;
+                        bool const twice = to < way.size() && (way[to] & down) == held; // already in the same tick
+                        if (to < way.size()) other += !twice, to++;
+                        if (!twice) while (to < way.size() && (way[to] & down) != held) to++, other++;
+                    }
+                    size_t const from = t + (to - t - other) / 2;
+                    if (join && !other) break;
+                    auto at = [&](size_t i) { return i < to ? static_cast<uint8_t>((way[i] & ~mine) | (join && i >= from && i < from + other ? held ^ down : held)) : way[i]; };
+                    State now = s, then = s;
+                    more = false;
+                    for (size_t i = t; i < way.size(); i++) {
+                        State const was = now;
+                        Sim(*w, now).tick(at(i)), Sim(*w, then).tick(way[i]);
+                        if (now.dead || now.dual != then.dual || blocked(was, now, -1)) break;
+                        bool lost = false; // flew past a portal
+                        for (int j = 0; j < 1 + now.dual; j++) lost |= now.p[j].mode != then.p[j].mode || now.p[j].mini != then.p[j].mini || now.p[j].speed != then.p[j].speed;
+                        if (lost) break;
+                        if (i + 1 >= to && alike(now, then)) { more = true; break; }
+                        if (then.done || i + 1 == way.size()) { more = end && (now.done || !then.done); break; }
+                        if ((!end && i > to + same) || (i % 1024 == 0 && late())) break;
+                    }
+                    if (!more) break;
+                    std::vector<uint8_t> fresh;
+                    for (size_t i = t; i < to; i++) fresh.push_back(at(i));
+                    more = !std::equal(fresh.begin(), fresh.end(), way.begin() + t); // a single hold in the middle already
+                    std::copy(fresh.begin(), fresh.end(), way.begin() + t);
+                    if (join) break;
+                }
+            }
+            Sim(*w, s).tick(way[t]);
+        }
+        // the rounding adds up
+        State now = start(), then = now;
+        for (size_t t = 0; t < way.size() && !now.done; t++) {
+            State const was = now;
+            Sim(*w, now).tick(way[t]), Sim(*w, then).tick(before[t]);
+            if (now.dead != then.dead || blocked(was, now, -1)) return before;
+        }
+        return now.done == then.done ? way : before;
+    }
     // the middle of the gaps ahead: the four nearest, and the four tightest a bit further on, those have to be aimed at early
     Goals goals(Player const& p) const {
         Goals g;
@@ -146,6 +214,7 @@ public:
         int const n = Sim::canAgain(s.p[i]);
         return std::min(7, n + (s.p[i].rings[0] && s.hold >> (w->two ? i : 0) & 1));
     }
+    static constexpr float kClick = .003f; // units that it has to bring somebody closer. without that they press up to seven times in every tick for nothing
     // `hold` with the buttons that bring player `k` closer to that height
     uint8_t steer(State const& s, int k, float y, uint8_t hold, int only, int& ticks) const {
         auto& p = s.p[k];
@@ -153,6 +222,24 @@ public:
         if (p.mode == Wave && !again) return hold | ((y > p.y) != p.down) << k;
         uint8_t best = hold;
         float least = 1e9f;
+        // an orb that turns the gravity around throws a ship down first and only up with the next click, so one tick says it is no use: the best of three
+        if (again && (p.mode == Ship || p.mode == Swing)) for (int clicks = 0; clicks < 8; clicks++) {
+            State x = s;
+            uint8_t first = hold;
+            bool turned = false;
+            for (int t = 0; t < 3 && !x.dead; t++) {
+                int const way = !(clicks >> t & 1) ? 0 : x.hold >> k & 1 ? 1 | Sim::kAgain : 1;
+                Sim sim(*w, x);
+                auto const now = sim.allowed(static_cast<uint8_t>((t ? hold & ~(0b01010101 << k) : hold) | way << k));
+                if (!t) first = now;
+                bool const was = x.p[k].down;
+                sim.tick(now, only);
+                ticks++, turned |= x.p[k].down != was;
+            }
+            if (clicks == 1 && !turned) { best = hold, least = 1e9f; break; } // not one of those
+            if (float const off = std::abs(x.p[k].y - y) + std::popcount(static_cast<unsigned>(clicks)) * kClick; !x.dead && off < least) least = off, best = first;
+        }
+        if (least < 1e9f) return best;
         for (int n : {0, 1, again}) for (int down : {0, 1}) if (n <= again) { // all of them: takes every orb and then jumps
             int const way = down | (n & 1) * Sim::kAgain | (n >> 1 & 1) * Sim::kTwice | (n >> 2) * Sim::kFour;
             State x = s;
@@ -163,7 +250,7 @@ public:
             if (x.dead) continue;
             auto& q = x.p[k];
             float const ahead = p.mode == Wave || p.mode == Cube || (p.mode == Ufo && again) ? 0 : 3 / w->frames[0].dt; // the others cant stop at once
-            float const off = std::abs(q.y + (q.y - p.y) * ahead - y) + (q.dashing && std::abs(q.dashY) > .05 ? 5.f : 0.f) + n * 1e-5f;
+            float const off = std::abs(q.y + (q.y - p.y) * ahead - y) + (q.dashing && std::abs(q.dashY) > .05 ? 5.f : 0.f) + (2 * n + (down && !(s.hold >> k & 1))) * kClick; // letting go is free, or it could not click again
             if (off < least) least = off, best = now;
         }
         return best;
@@ -334,6 +421,8 @@ private:
     }
     int stepNow = 0;
     bool calm = false; // few clicks first
+    mutable std::mutex nearestM;
+    State front0;
     std::vector<uint8_t> found;
     std::thread master;
 
@@ -983,6 +1072,7 @@ private:
     }
 
     void run() {
+        auto const began = std::chrono::steady_clock::now();
         locals.resize(o.threads);
         std::vector<std::thread> crew;
         if (o.onThread) o.onThread();
@@ -1017,6 +1107,11 @@ private:
         }
         go.notify_all();
         for (auto& t : crew) t.join();
+        if (auto way = inputs(); !way.empty()) { // a tenth of the time it took to find
+            double const took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+            way = shortened(std::move(way), how == Solved && o.shorten, how == Solved ? std::clamp(took * .1, 2., 30.) : .3);
+            (w->sub == 1 ? found : glided) = std::move(way);
+        }
         state = how;
     }
 
@@ -1447,6 +1542,7 @@ private:
             if (at > bestStep) {
                 bestStep = at;
                 furthest = front[0][0].s.p[0].x;
+                { std::lock_guard lock(nearestM); front0 = front[0][0].s; }
                 survived = at * length;
                 if (front[0][0].s.frame >= std::min(o.until, w->ticks() - 1)) {
                     int const best = static_cast<int>(std::min_element(front[0].begin(), front[0].end(), [](auto& a, auto& b) { return a.clicks < b.clicks; }) - front[0].begin());
@@ -1627,7 +1723,8 @@ inline double rateOfGaps(World const& w, State const& s, int until, State const&
 // The lowest rate that does, 0 = none up to `most`, `tps` = the rate is not the problem.
 // Every click window in between has to have a tick in it then, so this measures them without knowing where they are.
 // `wall` = right before the wall and `past` = right behind it: seconds are too much for the rates over 1000, and it only looks there if some gap is that tight
-inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop, State const* wall = nullptr, int past = 0, State const* at = nullptr /* the wall itself */) {
+// `rough` = 960 will do when that is enough, lowestTps() finds the best one for the whole level later. every wall wants another one, and each time all of it starts over
+inline double leastTps(World const& w, State const& s, int until, double tps, double most, Solver::Options const& o, std::atomic<bool> const& stop, State const* wall = nullptr, int past = 0, State const* at = nullptr /* the wall itself */, bool rough = false) {
     double const frames = tps / w.sub, slow = std::min(most, 960.);
     double took = 0; // at the last rate that worked, a lower one does not get much more than that
     auto passes = [&](double rate) {
@@ -1640,8 +1737,11 @@ inline double leastTps(World const& w, State const& s, int until, double tps, do
     // shortly behind the wall there may be another one that takes even more, so if there is no way through all of it, just past this one is fine too
     int const closest = past > s.frame ? std::min(past, until) : until, farthest = until;
     until = closest;
-    if (tps <= 1000 ? fits(w, s, until, frames, tps, o, 1e7, stop) > 0 : passes(tps)) return tps; // gets more, so a wall that is just hard does not count
-    for (int const to : {farthest, closest}) if (!high) {
+    if (rough && tps < slow) { // a short look is enough, whoever asks was stuck there for seconds
+        if (passes(slow)) return fits(w, s, until, frames, tps, o, 2.5e6, stop) > 0 ? tps : stop ? 0 : slow;
+    }
+    else if (tps <= 1000 ? fits(w, s, until, frames, tps, o, 1e7, stop) > 0 : passes(tps)) return tps; // gets more, so a wall that is just hard does not count
+    for (int const to : {farthest, closest}) if (!high && !rough) {
         until = to;
         if (low < slow && passes(slow)) high = slow; // if that is too slow, so is everything below
         if (past == until || tps > 1000) break;
@@ -1662,6 +1762,79 @@ inline double leastTps(World const& w, State const& s, int until, double tps, do
         (passes(middle) ? high : low) = middle;
     }
     return stop ? 0 : high;
+}
+
+// The lowest rate that a whole level can be done with. `low` was too slow for it, at `high` it took `ticks`. When it is stopped the best one so far
+inline double lowestTps(World const& w, State const& s, double tps, double low, double high, double ticks, Solver::Options const& o, std::atomic<bool> const& stop) {
+    ticks /= high; // a slower one has fewer of them
+    while (!stop && high - low > low * .05) {
+        double const middle = std::round(std::sqrt(low * high));
+        (fits(w, s, w.ticks() - 2, tps / w.sub, middle, o, 3 * ticks * middle + 1e6, stop) > 0 ? high : low) = middle;
+    }
+    return high;
+}
+
+// Is there a place in the next `ahead` units that a player does not fit into, on any way there? No rate helps then.
+// Follows everything that is connected to where the player is, no matter how fast it would have to be. Blocks only stop the core, the rest of the player gets pushed out.
+// shortcut: turned, round and moving-along things do not count, and it ends at the first portal. until someone builds a gap out of those
+struct Small { float x = 0, room = 0, size = 0; Mode mode = Cube; };
+inline std::optional<Small> tooSmall(World const& w, State const& s, float ahead) {
+    constexpr uint32_t kUnsure = Passable | Turned | FollowsX | FollowsY | Ends;
+    for (int k = 0; k < 1 + s.dual; k++) {
+        auto& p = s.p[k];
+        auto& frames = w.seenBy(k);
+        if (!p.flies() || p.left || p.dashing) continue;
+        float const half = p.side() * .5f - .01f, core = p.mode == Wave ? 1.5f : 4.5f;
+        using Spans = std::vector<std::pair<float, float>>;
+        Spans at{{p.y, p.y}}; // where its middle can be
+        for (int t = k && !w.second.empty() ? s.frame2 : s.frame; t < static_cast<int>(frames.size()) && frames[t].x < p.x + ahead; t++) {
+            auto& f = frames[t];
+            if (f.x <= p.x) continue;
+            uint32_t const solids = f.at + f.others, end = solids + f.solids + f.hazards;
+            bool portal = f.left || f.jump[0] || f.jump[1];
+            for (uint32_t i = f.at; i < solids; i++) {
+                auto& r = w.rects[i];
+                auto const type = w.objects[w.nearby[i]].type;
+                if (r.x0 > f.x + 30 || r.x1 < f.x - 30 || std::none_of(at.begin(), at.end(), [&](auto& a) { return a.first <= r.y1 + 30 && a.second >= r.y0 - 30; })) continue; // for the other player
+                portal |= type >= ShipPortal && type <= CubePortal || type >= BallPortal && type <= UfoPortal || type >= DualPortal && type <= SoloPortal || type >= WavePortal && type <= Teleport
+                    || type == SpiderPortal || type == SwingPortal || type == TeleportOrb || type == SpiderOrb || type == SpiderPad || type == DashOrb || type == GravityDashOrb || type == Special || type == Switch;
+            }
+            if (portal) break;
+            Spans walls{{-1e9f, 90}}, blocked{{-1e9f, 90 + core}}; // as they are, and where the middle can not be. there is ground everywhere
+            for (uint32_t i = solids; i < end; i++) {
+                auto& r = w.rects[i];
+                auto& o = w.objects[w.nearby[i]];
+                if (r.x0 > f.x || r.x1 < f.x || o.flags & kUnsure || o.radius > 0 || (o.type != Solid && o.type != Hazard)) continue;
+                float const more = o.type == Solid ? core : half;
+                walls.push_back({r.y0, r.y1}), blocked.push_back({r.y0 - more, r.y1 + more});
+            }
+            for (auto& [y0, y1] : at) y0 -= 40 * f.dt * w.sub, y1 += 40 * f.dt * w.sub; // faster than anybody gets
+            auto free = [&](Spans& taken, Spans const& of) { // what is left of those
+                std::sort(taken.begin(), taken.end());
+                Spans out;
+                float top = -1e9f;
+                auto gap = [&](float y0, float y1) { if (y1 > y0) for (auto [a, b] : of) if (a <= y1 && b >= y0) out.push_back({std::max(a, y0), std::min(b, y1)}); };
+                for (auto [y0, y1] : taken) gap(top, y0), top = std::max(top, y1);
+                gap(top, 1e9f);
+                return out;
+            };
+            auto next = free(blocked, at);
+            if (next.empty()) {
+                float room = 0, top = -1e9f; // the biggest one there
+                std::sort(walls.begin(), walls.end());
+                for (auto [y0, y1] : walls) {
+                    for (auto [a, b] : at) if (y0 > top && a <= y0 && b >= top) room = std::max(room, y0 - top);
+                    top = std::max(top, y1);
+                }
+                if (room > 0 && room < 2 * half) return Small{f.x, room, p.side(), p.mode};
+                break;
+            }
+            at.clear(); // the ones that touch each other become one
+            std::sort(next.begin(), next.end());
+            for (auto& n : next) if (!at.empty() && n.first <= at.back().second) at.back().second = std::max(at.back().second, n.second); else at.push_back(n);
+        }
+    }
+    return {};
 }
 
 } // namespace genie::sim

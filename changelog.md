@@ -1,5 +1,9 @@
 # v0.1.0-alpha
 
+- **Finds the TPS faster**: at a wall it only asks whether 960 is enough, solves the level with that and then looks for the lowest rate for all of it. It used to measure every wall and start over each time
+- Stops and says why when the player does not fit through a gap, instead of trying higher and higher rates
+- **Fewer useless clicks**: a finished plan loses the clicks it does not need, on both players, and steering above 1000 TPS no longer clicks when that changes nothing
+- **Ships and swings steer with green orbs** in two player levels above 1000 TPS. The first click on one throws them the wrong way, so it never tried a second one
 - Playing a macro that clicks orbs thousands of times a second no longer freezes the game
 - Auto Bot is called **Pathfinder** now
 - **Tries other routes**: when it is stuck at a wall, it goes back to where another way split off and takes that one, also when it is harder
