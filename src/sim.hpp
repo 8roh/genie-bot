@@ -191,8 +191,9 @@ struct World {
         return out;
     }
     std::vector<Mine> mines;    // where the real game said no: it died there and the sim didnt
-    struct Shut { int frame; float y; };
-    std::vector<Shut> shuts;    // p1 isnt allowed here at that tick, the lane ends at a wall
+    struct Shut { int frame; float y; int frames = 1; };
+    std::vector<Shut> shuts;    // p1 isnt allowed here for those ticks, the lane ends at a wall. one tick is not enough, a cube just jumps over it
+    struct Beat { int frame = -1; float part = 0; int good = 0; } beat; // p1 has to be `part` + one of the `good` eighths of a step further than the recording at that tick (or whole steps more), see offbeat()
     std::vector<Rect> spots;    // triggers the recording hit on purpose. a route has to hit them too or nothing matches
     std::vector<float> ends;    // the right sides of pads and gravity portals that stay where they are and work once, sorted. the same in all recordings
     int first = 0;              // tick of the first frame
@@ -208,6 +209,7 @@ struct World {
     int ticks() const { return static_cast<int>(frames.size()); }
     // other recordings where p1 went somewhere else, because then other things move
     std::vector<std::shared_ptr<World>> others;
+    static constexpr float kSame = .3f; // two recordings closer than this are the same way
     World const& as(uint8_t which) const { return which ? *others[which - 1] : *this; }
     std::vector<Frame> const& seenBy(int i) const { return i && !second.empty() ? second : frames; }
 };
@@ -1666,14 +1668,16 @@ public:
     bool grazed = false; // there was one
     int sealed = 0;      // the gate that was still closed, counted from 1
 
-    // swap to a recording where p1 was here at this time, if this ones wasnt
+    // swap to a recording where p1 was here at this time, if this ones wasnt. Best is the very same place: one tick earlier or later a trigger can send it somewhere else
     void choose() {
-        auto here = [&](World const& v) { return s.frame < v.ticks() && std::abs(v.frames[s.frame].x - s.p[0].x) < 2; };
-        if (here(w)) return;
-        for (uint8_t i = 0; i <= all.others.size(); i++) if (i != s.world && here(all.as(i))) {
-            s.world = i, s.place = 0;
-            shared = true, s.events = (s.events ^ i ^ static_cast<uint32_t>(s.frame) << 12) * 0x9E3779B1u;
-            return;
+        auto here = [&](World const& v, float close) { return s.frame < v.ticks() && std::abs(v.frames[s.frame].x - s.p[0].x) < close; };
+        for (float close : {World::kSame, 2.f}) {
+            if (here(w, close)) return;
+            for (uint8_t i = 0; i <= all.others.size(); i++) if (i != s.world && here(all.as(i), close)) {
+                s.world = i, s.place = 0;
+                shared = true, s.events = (s.events ^ i ^ static_cast<uint32_t>(s.frame) << 12) * 0x9E3779B1u;
+                return;
+            }
         }
     }
     static void follow(World const& w, std::vector<Frame> const& frames, int& frame, int& place, float x) {

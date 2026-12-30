@@ -455,7 +455,11 @@ private:
 
     bool blocked(State const& was, State const& s, int only) const {
         auto& p = s.p[0];
-        if (only <= 0) for (auto& shut : w->shuts) if (s.frame == shut.frame && std::abs(p.y - shut.y) < 30) return true;
+        if (only <= 0 && s.frame == w->beat.frame && !s.part) {
+            float const off = (p.x - w->frames[s.frame].x) / static_cast<float>(p.speed * speedOf(p.speed).x * w->frames[s.frame].dt) - w->beat.part;
+            if (!(w->beat.good >> (static_cast<int>(std::lround(off * 8)) & 7) & 1)) return true;
+        }
+        if (only <= 0) for (auto& shut : w->shuts) if (s.frame >= shut.frame && s.frame < shut.frame + shut.frames && std::abs(p.y - shut.y) < 30) return true;
         if (float const h = p.wide * .5f; only <= 0) for (auto& spot : w->spots)
             if (float const x = (spot.x0 + spot.x1) * .5f; was.p[0].x < x && p.x >= x && std::none_of(w->spots.begin(), w->spots.end(), [&](auto& o) { // one of those above each other is enough
                 return std::abs((o.x0 + o.x1) * .5f - x) < 15 && o.touches({p.x - h, p.y - h, p.x + h, p.y + h}); })) return true;
@@ -1752,7 +1756,7 @@ inline double leastTps(World const& w, State const& s, int until, double tps, do
     int const closest = past > s.frame ? std::min(past, until) : until, farthest = until;
     until = closest;
     if (rough && tps < slow) { // a short look is enough, whoever asks was stuck there for seconds
-        if (passes(slow)) return fits(w, s, until, frames, tps, o, 2.5e6, stop) > 0 ? tps : stop ? 0 : slow;
+        if (passes(slow)) return fits(w, s, until, frames, tps, o, w.two ? 1e7 : 2.5e6 /* hard is not the same as impossible */, stop) > 0 ? tps : stop ? 0 : slow;
     }
     else if (tps <= 1000 ? fits(w, s, until, frames, tps, o, 1e7, stop) > 0 : passes(tps)) return tps; // gets more, so a wall that is just hard does not count
     for (int const to : {farthest, closest}) if (!high && !rough) {
@@ -1786,6 +1790,21 @@ inline double lowestTps(World const& w, State const& s, double tps, double low, 
         (fits(w, s, w.ticks() - 2, tps / w.sub, middle, o, 3 * ticks * middle + 1e6, stop) > 0 ? high : low) = middle;
     }
     return high;
+}
+
+// Is it just the moment inside of a tick when they get there? Everything goes on in steps of one tick, and some orb or spike does not fit those.
+// No click in front of the wall changes that, only another tick for the last speed change or teleport does. So: how many eighths of a step further on does it work, one bit for each.
+// All of them, because the change before it cannot give every one. 0 = that is not it
+inline int offbeat(World const& w, State const& s, int until, double tps, Solver::Options const& o, std::atomic<bool> const& stop) {
+    float const step = static_cast<float>(s.p[0].speed * speedOf(s.p[0].speed).x * 60 / tps); // of one tick
+    int good = 0;
+    for (int part = 0; part < 8; part++) {
+        State x = s;
+        for (auto& p : x.p) p.x += part * .125f * (p.left ? -step : step);
+        if (fits(w, x, until, tps / w.sub, tps, o, w.two ? 3e6 : 1.5e6, stop)) good |= 1 << part;
+        if (stop || good & 1) return 0;
+    }
+    return good;
 }
 
 // Is there a place in the next `ahead` units that a player does not fit into, on any way there? No rate helps then.

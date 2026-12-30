@@ -631,6 +631,38 @@ static void rate() {
 }
 
 // A spike in the way that only goes away after a click on an orb long before.
+// A cube and a hazard that is just about as wide as it can jump: only taking off in the right part of a tick gets over
+static void beats() {
+    std::atomic<bool> const stop = false;
+    sim::Solver::Options const o{.threads = 2, .width = 64};
+    int always = 0, sometimes = 0;
+    for (float wide = 94; wide < 98; wide += .25f) {
+        sim::World w;
+        w.objects.resize(2), w.end = 1000, w.heights.assign(12, {95});
+        auto& h = w.objects[1];
+        h.id = 1, h.type = sim::Hazard, h.flags = sim::Extended, h.box = {200, 90, 200 + wide, 100}, h.x = h.lastX = 200 + wide / 2, h.y = h.lastY = 95;
+        w.nearby = {1}, w.rects = {h.box}, w.ids = {1};
+        for (int t = 0; t < 400; t++) w.frames.push_back({.hazards = 1, .x = t * 1.2983f});
+        sim::State s;
+        s.p[0].y = 105, s.p[0].speed = .9f, s.p[0].ground = s.p[0].ground2 = true;
+        auto solves = [&](int eighth) {
+            auto b = std::make_shared<sim::World>(w);
+            b->beat = {40, 0, 1 << eighth};
+            sim::Solver v(b, s, {.threads = 2, .width = 64});
+            for (int i = 0; i < 2000 && v.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return v.result() == sim::Solver::Solved;
+        };
+        if (sim::fits(w, s, 350, 240, 240, o, 5e5, stop)) {
+            always++;
+            CHECK(!sim::offbeat(w, s, 350, 240, o, stop));
+            if (always == 1) CHECK(solves(0) && !solves(4)); // nothing here changes the part it is at
+        }
+        else if (sim::offbeat(w, s, 350, 240, o, stop)) sometimes++;
+    }
+    std::printf("wide jumps: %d work, %d only in another part of a tick\n", always, sometimes);
+    CHECK(always > 2 && sometimes > 0 && sometimes < 6);
+}
+
 static void gate() {
     auto w = std::make_shared<sim::World>();
     w->objects.resize(3);
@@ -780,6 +812,7 @@ int main() {
     green();
     diagonal();
     rate();
+    beats();
     gate();
     above();
     Macro m;
