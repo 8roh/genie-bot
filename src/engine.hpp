@@ -6,6 +6,8 @@
 
 namespace genie {
 
+inline constexpr char const* kVersionName = "v0.1.0-beta-new-years"; // mod.json can only say beta
+
 enum class Mode { Off, Record, Play, Auto };
 
 struct Engine {
@@ -66,6 +68,9 @@ void pickTps(bool forSearch = false); // auto TPS for the open level
 void restartLevel();
 geode::Mod* runningCbf();       // Click Between Frames if its on, it crashes together with our tick loop
 std::filesystem::path macroDir();
+std::vector<std::filesystem::path> macroFiles();
+// puts a copy of it into the folder, never over another one. returns where it is now
+geode::Result<std::filesystem::path> addMacro(std::filesystem::path const& from);
 geode::Result<> saveMacro(std::string const& name, std::string const& ending = ".gdr2"); // or .gdr, .gdr.json
 geode::Result<> loadMacro(std::filesystem::path const& path);
 void startRender();             // plays the macro from 0% into a video file

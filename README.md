@@ -10,7 +10,7 @@ A Geometry Dash macro bot whose Pathfinder finds the route by itself. What it ca
 
 Put `genie.bot.geode` from the release into `geode/mods` in your Geometry Dash folder. Open the menu in the game with **F8**.
 
-If you had one of the dev alphas, just replace the file. Their numbers are higher, but they are older.
+Updating is the same, just replace the file. The dev alphas have higher numbers, but they are older.
 
 ## Build
 

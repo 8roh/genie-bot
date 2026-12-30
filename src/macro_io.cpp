@@ -13,6 +13,33 @@ std::filesystem::path macroDir() {
     return dir;
 }
 
+static bool isMacro(std::filesystem::path const& path) {
+    auto name = utils::string::toLower(utils::string::pathToString(path.filename()));
+    return name.ends_with(".gdr2") || name.ends_with(".gdr") || name.ends_with(".json");
+}
+
+std::vector<std::filesystem::path> macroFiles() {
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    for (auto& e : std::filesystem::directory_iterator(macroDir(), ec)) if (isMacro(e.path())) files.push_back(e.path());
+    return files;
+}
+
+Result<std::filesystem::path> addMacro(std::filesystem::path const& from) {
+    if (!isMacro(from)) return Err("Only .gdr2, .gdr and .gdr.json macros can be added");
+    std::error_code ec;
+    auto const dir = macroDir();
+    if (std::filesystem::equivalent(from.parent_path(), dir, ec)) return Ok(from);
+    auto const name = from.filename().wstring();
+    auto const dot = name.ends_with(L".gdr.json") ? name.size() - 9 : name.rfind(L'.');
+    for (int n = 1; n < 1000; n++) {
+        auto const to = dir / (n == 1 ? name : name.substr(0, dot) + L" (" + std::to_wstring(n) + L")" + name.substr(dot));
+        if (std::filesystem::copy_file(from, to, std::filesystem::copy_options::none, ec)) return Ok(to);
+        if (!std::filesystem::exists(to)) break;
+    }
+    return Err("Could not copy the macro: " + ec.message());
+}
+
 // GDR, which most other bots can open too: .gdr2, or the older .gdr.json, also packed as .gdr. The "genie" part is ours, they just skip it.
 Result<> saveMacro(std::string const& name, std::string const& ending) {
     bool const packed = ending == ".gdr";

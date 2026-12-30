@@ -26,7 +26,8 @@ static World load(char const* path, std::vector<State>& real) {
     get(in, rest);
     w.sectionX = rest[0], w.sectionY = rest[1], w.ceiling = rest[2], w.end = rest[3];
     w.fixGravity = rest[4], w.circles = rest[5], w.noSqueeze = rest[6], w.unlinked = rest[7], w.legacyRobot = rest[8], w.impulseFix = rest[9], w.two = rest[10], w.turnSync = rest[11], w.columns = rest[12];
-    get(in, w.gates), get(in, w.ends);
+    if (rest.size() > 14) w.exact = rest[13], w.steps = rest[14];
+    get(in, w.gates), get(in, w.slides), get(in, w.ends);
     for (auto& f : w.frames) w.turns |= f.sideways;
     if (auto must = std::getenv("MUST")) for (; *must; must++) w.gates.at(*must - '0').must = true;
     // tapes from when it had just 4 gates: less at the end of each State
@@ -304,10 +305,26 @@ int main(int argc, char** argv) {
         if (auto more = std::getenv("OTHERS")) { std::vector<State> r; w.others.push_back(std::make_shared<World>(load(more, r))); }
         if (auto top = std::getenv("TOP")) w.ceiling = std::atof(top);
         if (auto shut = std::getenv("SHUT")) { World::Shut s{}; if (std::sscanf(shut, "%d,%f", &s.frame, &s.y) == 2) w.shuts.push_back(s); }
+        for (size_t g = 0; g < w.gates.size(); g++) { // what the level asks for
+            auto const left = w.ahead(static_cast<int>(g));
+            std::printf("gate %zu takes %d from %d%s%s, also %d:", g, w.gates[g].need, w.gates[g].orbs, w.gates[g].must ? ", must" : "", w.gates[g].lane ? ", lane" : "", w.gates[g].also);
+            for (size_t t = 0; t < left.size(); t++) if (!t || left[t] != left[t - 1]) std::printf(" %d from tick %zu", left[t], t);
+            std::printf("\n");
+        }
         int t = std::getenv("START") ? std::atoi(std::getenv("START")) : 0;
         while (t && std::any_of(real.begin() + t, real.begin() + t + 20, [](auto& s) { return s.dead; })) t++;
         if (t) std::printf("from tick %d, x %.0f\n", t, real[t].p[0].x);
         real[t].frame = real[t].frame2 = t;
+        if (auto graft = std::getenv("GRAFT")) { // <tape>,<tick>, OFF=<x>: starts like there, where this recording was at the same x, that much further right
+            std::string const from = graft;
+            std::vector<State> r;
+            load(from.substr(0, from.find(',')).c_str(), r);
+            auto const s = r[std::atoi(from.c_str() + from.find(',') + 1)];
+            for (t = 0; t + 1 < static_cast<int>(real.size()) && real[t].p[0].x < s.p[0].x;) t++;
+            real[t].p[0] = s.p[0], real[t].hold = s.hold;
+            if (auto off = std::getenv("OFF")) real[t].p[0].x += std::atof(off);
+            std::printf("grafted at tick %d, recorded y %.0f\n", t, real[t].p[0].y);
+        }
         if (auto pre = std::getenv("PRE")) { // <ticks>,<file from BYTES>: that much of an earlier route first
             std::ifstream in(std::strchr(pre, ',') + 1, std::ios::binary);
             real[t].dead = false;

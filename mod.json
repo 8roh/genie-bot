@@ -3,7 +3,7 @@
     "gd": {
         "win": "2.2081"
     },
-    "version": "v0.1.0-alpha",
+    "version": "v0.1.0-beta",
     "id": "genie.bot",
     "name": "Genie",
     "developer": "8ro",
@@ -30,6 +30,40 @@
             "name": "Button in the pause menu",
             "description": "Shows the Genie button in the pause menu.",
             "default": true
+        },
+        "menu-back": {
+            "type": "rgb",
+            "name": "Background color",
+            "description": "Of the Genie menu. There are finished themes on its \"Settings\" page.",
+            "default": "#10123a"
+        },
+        "menu-button": {
+            "type": "rgb",
+            "name": "Button color",
+            "default": "#3e4aa0"
+        },
+        "menu-accent": {
+            "type": "rgb",
+            "name": "Highlight color",
+            "default": "#e2961e"
+        },
+        "fireworks": {
+            "type": "bool",
+            "name": "Fireworks",
+            "description": "Fireworks around the open menu.",
+            "default": true
+        },
+        "snow": {
+            "type": "bool",
+            "name": "Snow",
+            "description": "Falls while the menu is open.",
+            "default": true
+        },
+        "rain": {
+            "type": "bool",
+            "name": "Rain",
+            "description": "Falls while the menu is open.",
+            "default": false
         },
         "title-auto": {
             "type": "title",

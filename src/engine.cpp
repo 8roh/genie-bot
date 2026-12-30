@@ -3,14 +3,29 @@
 #include "record.hpp"
 #include "snap.hpp"
 #include "solve.hpp"
+#include "walk.hpp"
 #include <Geode/modify/GameStatsManager.hpp>
 #include <Geode/modify/CCEGLView.hpp>
 #include <Geode/modify/CheckpointObject.hpp>
 #include <Geode/modify/EffectGameObject.hpp>
+#include <Geode/modify/SpawnTriggerGameObject.hpp>
+#include <Geode/modify/CountTriggerGameObject.hpp>
+#include <Geode/modify/ItemTriggerGameObject.hpp>
+#include <Geode/modify/RandTriggerGameObject.hpp>
+#include <Geode/modify/SequenceTriggerGameObject.hpp>
+#include <Geode/modify/TimerTriggerGameObject.hpp>
+#include <Geode/modify/TransformTriggerGameObject.hpp>
+#include <Geode/modify/CameraTriggerGameObject.hpp>
+#include <Geode/modify/ArtTriggerGameObject.hpp>
+#include <Geode/modify/TriggerControlGameObject.hpp>
+#include <Geode/modify/EndTriggerGameObject.hpp>
+#include <Geode/modify/EventLinkTrigger.hpp>
+#include <Geode/modify/CheckpointGameObject.hpp>
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/RingObject.hpp>
 #include <Geode/binding/TeleportPortalObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/GJEffectManager.hpp>
 #include <Geode/modify/HardStreak.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -86,7 +101,7 @@ struct Node {
 
 // two runs with the same key here end the same way (almost, thats why everything gets verified after)
 struct State {
-    std::array<double, 6> motion{};
+    std::array<double, 8> motion{};
     uint64_t flags = 0;
     bool matches(State const& o, double tolerance) const {
         for (size_t i = 0; i < motion.size(); i++) if (std::abs(motion[i] - o.motion[i]) > tolerance) return false;
@@ -231,14 +246,42 @@ struct Pilot {
     int flown = 0;                      // length of the last unfinished route, its recorded up to there
     bool look = false;                  // that is what the running flight is for
     // triggers you can touch are annoying, what they do depends on the run. so when its stuck, try avoiding / hitting the ones nearby
+    std::set<std::set<int>> families; // groups of what was in the way, whose triggers were all tried at once
     std::set<GameObject*> touched, visit, tried, oldAvoid, oldVisit; // by the last flight / on purpose / since it got further / before the last change
     float stuck = -1e9f, cut = 0;       // how far it got at best, and where the last changed one is
     std::array<bool, sim::kGates> must{};         // see sim::World::gates
     bool guessed = false, sure = false;           // that the last gate of the level is one of those, and that it is not
 };
 
+struct Walk { // platformer levels, see walk.hpp
+    struct Place { Ref<CheckpointObject> cp; std::shared_ptr<Leg const> route; std::array<bool, 2> held{}; std::array<int, 2> ran{}; int due = 0, by = -1; uint64_t past = 0; };
+    walk::Walker<Place> all;
+    walk::Flow flow, toWish;  // to the end, to the keys and buttons nobody touched yet
+    std::vector<EffectGameObject*> wishes;
+    struct Wait { int due, by; uint64_t past; };
+    std::map<int, Wait> waited;  // how that was on the way through all of it, by tick
+    struct Button { EffectGameObject* object; int takes; bool done = false, over = false; /* somebody waited for all of it */ };
+    std::vector<Button> buttons; // those that set off something that takes a while, and how many ticks
+    int due = 0, by = -1;        // when all of that is over, and which one takes that long
+    uint64_t past = 0;           // those that are, the level is different then
+    std::array<walk::Legs, 2> legs;
+    std::array<int, 2> ran{}; // which way each player is running now
+    std::vector<int> groups;  // that something in the level switches on and off
+    std::set<int> items;      // that something in the level asks for
+#ifdef GENIE_SELFTEST
+    std::map<int, int> offs;  // how often each of them was away, less than 0 = items
+    int saves = 0;
+#endif
+    struct Mover { GameObject* object; CCPoint was; };
+    std::vector<Mover> movers; // one object of everything that can move, to wait for lifts
+    bool waits = false;       // one of them is around
+    float whole = 1;          // the way from the start
+    int newAt = 0;            // last tick that got somewhere new
+};
+
 struct AutoBot {
     Pilot pilot;
+    std::unique_ptr<Walk> walk;
     View furthest, aim, view;           // camera at the best %, on the way there, on screen
     std::unique_ptr<EffectManagerState> look; // colors and alpha at the highest percentage
     std::chrono::steady_clock::time_point lookedAt;
@@ -334,9 +377,9 @@ static void writeTape(std::string const& path) {
     uint64_t const columns = w.heights.size();
     out.write(reinterpret_cast<char const*>(&columns), 8);
     for (auto& c : w.heights) put(c);
-    std::array<float, 13> const rest{w.sectionX, w.sectionY, w.ceiling, w.end, static_cast<float>(w.fixGravity), static_cast<float>(w.circles), static_cast<float>(w.noSqueeze), static_cast<float>(w.unlinked), static_cast<float>(w.legacyRobot), static_cast<float>(w.impulseFix), static_cast<float>(w.two), static_cast<float>(w.turnSync), static_cast<float>(w.columns)};
+    std::array<float, 15> const rest{w.sectionX, w.sectionY, w.ceiling, w.end, static_cast<float>(w.fixGravity), static_cast<float>(w.circles), static_cast<float>(w.noSqueeze), static_cast<float>(w.unlinked), static_cast<float>(w.legacyRobot), static_cast<float>(w.impulseFix), static_cast<float>(w.two), static_cast<float>(w.turnSync), static_cast<float>(w.columns), static_cast<float>(w.exact), static_cast<float>(w.steps)};
     put(rest);
-    put(w.gates), put(w.ends);
+    put(w.gates), put(w.slides), put(w.ends);
     put(a.checkStates);
 }
 #endif
@@ -353,6 +396,7 @@ static State stateOf(GJBaseGameLayer* gl) {
         s.motion[i++] = p->m_position.x;
         s.motion[i++] = p->m_position.y;
         s.motion[i++] = p->m_yVelocity;
+        s.motion[i++] = p->m_platformerXVelocity;
         for (bool b : {p->m_isUpsideDown, p->m_isOnGround, p->m_isShip, p->m_isBall, p->m_isBird, p->m_isDart, p->m_isRobot, p->m_isSpider,
                        p->m_isSwing, p->m_vehicleSize != 1.f, p->m_isDashing, p->m_jumpBuffered, p->m_stateRingJump, p->m_isGoingLeft})
             s.flags = s.flags << 1 | b;
@@ -378,8 +422,26 @@ static void press(GJBaseGameLayer* gl, Input const& i) {
 // == 2.1 physics
 
 // 2.2 still has all the old bugs behind per-level flags, so 2.1 physics = turn all of those off + Engine::substeps().
+// 2.2 also rounds the vertical speed to 3 digits, 2.1 didnt. these are all the calls to round() that do it, what they get is in the register for the result already
+static void exactSpeed(bool on) {
+    static std::vector<Patch*> const patches = [] {
+        std::vector<Patch*> out;
+#if defined(GEODE_IS_WINDOWS) && GEODE_COMP_GD_VERSION == 22081
+        for (uintptr_t at : {0x388d54, 0x38c338, 0x38daea, 0x393269, 0x39ff38, 0x3a3192}) {
+            auto const code = reinterpret_cast<uint8_t*>(base::get() + at);
+            if (code[0] != 0xff || code[1] != 0x15) { log::error("2.1 physics: no call at {:x}", at); continue; }
+            if (auto made = Mod::get()->patch(code, {0x66, 0x0f, 0x1f, 0x44, 0, 0})) out.push_back(made.unwrap());
+        }
+#endif
+        return out;
+    }();
+    for (auto p : patches) if (p->isEnabled() != on && !(on ? p->enable() : p->disable())) log::error("2.1 physics: cant patch");
+}
+
 // has to run before PlayLayer::resetLevel
 static void applyPhysicsFlags(PlayLayer* pl) {
+    static bool used = false;
+    if (used |= g.legacy) exactSpeed(g.legacy);
     using S = LevelSettingsObject;
     static constexpr bool S::* flags[] = {
         &S::m_fixGravityBug, &S::m_fixNegativeScale, &S::m_fixRobotJump, &S::m_fixRadiusCollision,
@@ -799,6 +861,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (player == m_player1 && !trigger && straight()) player->setPosition({x, player->getPositionY()});
     }
 
+    static bool tickBegins(int step) { return a.tape.w.steps == 1 || step % g.substeps() == 0; }
+
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         a.taped = false;
         if (a.taping && s_driving) {
@@ -806,7 +870,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
 #ifdef GENIE_SELFTEST
             if (s_check) a.checkStates.push_back(a.tape.state(true));
 #endif
-            if (a.pilot.phase == Pilot::Fly && a.pilot.lost < 0) pilotTick();
+            if (!tickBegins(s_subStep)) {} // 2.1 is between two steps of the same tick
+            else if (a.pilot.phase == Pilot::Fly && a.pilot.lost < 0) pilotTick();
             else if (a.pilot.phase == Pilot::Fly && a.pilot.route.empty() && a.tape.w.two && g.frame % 32 == 0) a.pilot.scouted.emplace(g.frame, a.tape.state(true));
             for (int i : {0, 1}) if (auto p = i ? m_player2 : m_player1) { auto const at = a.tape.at(p); a.tape.before[i] = at.x, a.tape.beforeY[i] = at.y; }
             a.tape.locked = static_cast<uint8_t>(m_player1->m_controlsDisabled | (m_player2 && m_player2->m_controlsDisabled) << 1);
@@ -821,7 +886,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     }
 
     int checkCollisions(PlayerObject* p, float dt, bool ignoreDamage) {
-        if (a.taping && s_driving && !g.simulating && !std::exchange(a.taped, true) && (g.frame - 1) % a.tape.w.sub == 0) a.tape.frame(dt);
+        if (a.taping && s_driving && !g.simulating && !std::exchange(a.taped, true) && tickBegins(s_subStep - 1) && (g.frame - 1) % a.tape.w.sub == 0) a.tape.frame(dt);
         return GJBaseGameLayer::checkCollisions(p, dt, ignoreDamage);
     }
 
@@ -1327,6 +1392,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             for (; it != a.best.end() && it->frame == f; ++it) autoPress(*it);
             return;
         }
+        if (a.walk) return walkPress(f);
         if (a.planning) {
             for (auto& i : a.script.inputs) if (i.frame == f && i.down != a.held[0]) autoPress(i);
             return;
@@ -1343,7 +1409,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     }
 
     void autoPress(Input in) {
-        a.held[in.p2] = in.down;
+        if (in.button == 1) a.held[in.p2] = in.down;
         g.macro.inputs.push_back(in);
         press(this, in);
     }
@@ -1571,6 +1637,307 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         for (int p = 0; p < players(); p++) a.plan[p].begin(a.rng, a.cut, g.tps, p == lead);
     }
 
+    // == platformer
+
+    void walkBegin(PlayLayer* pl) {
+        a.walk = std::make_unique<Walk>();
+        auto& w = *a.walk;
+        using T = GameObjectType;
+        std::set<int> groups;
+        float right = 0, top = 300, left = 0, bottom = 90;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
+            auto const e = typeinfo_cast<EffectGameObject*>(o);
+            if (e) switch (o->m_objectID) { case 1611: case 1811: case 3619: case 3620: w.items.insert({e->m_itemID, e->m_itemID2}); } // count, instant count, item edit and compare
+            if (e && o->m_objectID != 1006 && o->m_objectID != 1007 && o->m_objectID != 899) groups.insert(e->m_targetGroupID); // pulse, alpha and color only change looks
+            if (o->m_objectType == T::Decoration || (e && !e->m_isTouchTriggered && o->m_objectID != 3600)) continue;
+            auto const at = o->getPosition();
+            right = std::max(right, at.x), top = std::max(top, at.y), left = std::min(left, at.x), bottom = std::min(bottom, at.y);
+        }
+        groups.erase(0);
+        // what goes on and off all the time by itself is no news
+        std::map<int, std::set<int>> spawns, toggles;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) if (int const id = o->m_objectID; id == 1268 || id == 1912 || id == 2068 || id == 3607 || id == 1049) for (int i = 0; i < o->m_groupCount; i++) {
+            auto& to = (id == 1049 ? toggles : spawns)[(*o->m_groups)[i]];
+            to.insert(static_cast<EffectGameObject*>(o)->m_targetGroupID);
+            if (auto const random = typeinfo_cast<ChanceTriggerGameObject*>(o)) for (auto& it : random->m_chanceObjects) to.insert(it.m_groupID);
+        }
+        for (auto& [begin, _] : spawns) {
+            std::set<int> been;
+            std::vector<int> open{begin};
+            bool loops = false;
+            while (!open.empty()) {
+                int const at = open.back();
+                open.pop_back();
+                if (auto const it = spawns.find(at); it != spawns.end()) for (int const to : it->second) { loops |= to == begin; if (been.insert(to).second) open.push_back(to); }
+            }
+            if (loops) for (int const at : been) if (auto const it = toggles.find(at); it != toggles.end()) for (int const id : it->second) groups.erase(id);
+        }
+        for (int const id : groups) if (auto const all = pl->getGroup(id)) // only looks do not matter
+            for (auto o : CCArrayExt<GameObject*>(all)) if (o->m_objectType != T::Decoration) { w.groups.push_back(id); break; }
+        w.flow.size(left, bottom, right, top);
+        auto const changes = [&](GameObject* o) { for (int i = 0; i < o->m_groupCount; i++) if (groups.contains((*o->m_groups)[i])) return true; return false; };
+        std::vector<std::pair<float, float>> goals;
+        std::set<int> moving;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) switch (o->m_objectID) {
+            case 901: case 1346: case 1347: case 1814: case 2067: case 3006: case 3007: case 3008: case 3016: case 1585: // move, rotate, follow, scale and the area ones
+                moving.insert(static_cast<EffectGameObject*>(o)->m_targetGroupID);
+        }
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (o->m_objectType != T::Decoration) for (int i = 0; i < o->m_groupCount; i++) if (moving.erase((*o->m_groups)[i])) { // shortcut: only the first object of a group. until lifts are wider than what is near
+                w.movers.push_back({o, {}});
+                break;
+            }
+            auto const& b = o->getObjectRect();
+            auto const t = o->m_objectType;
+            // doors and lifts may be somewhere else later. spikes are smaller than their square, but it should rather go around them
+            if (t == T::Solid) w.flow.fill(b.getMinX(), b.getMinY(), b.getMaxX(), b.getMaxY(), changes(o) ? 4 : 0);
+            else if (t == T::Hazard || t == T::AnimatedHazard) w.flow.fill(b.getMinX() - 5, b.getMinY() - 5, b.getMaxX() + 5, b.getMaxY() + 5, 12);
+            else if (o->m_objectID == 3600) goals.emplace_back(o->getPositionX(), o->getPositionY());
+            else if (t == T::TeleportPortal || t == T::TeleportOrb) {
+                GameObject* to = nullptr;
+                if (t == T::TeleportPortal) to = static_cast<TeleportPortalObject*>(o)->m_orangePortal;
+                if (!to) if (auto const group = pl->getGroup(static_cast<EffectGameObject*>(o)->m_targetGroupID); group && group->count()) to = static_cast<GameObject*>(group->objectAtIndex(0));
+                if (to) w.flow.link(o->getPositionX(), o->getPositionY(), to->getPositionX(), to->getPositionY());
+            }
+        }
+        w.flow.fill(-1e6f, -1e6f, 1e6f, 90, bottom < 60 ? 8 : 0); // the ground, some levels go below it
+        if (goals.empty()) for (float y = 105; y < top + 60; y += 30) goals.emplace_back(right + 60, y); // something else ends it, most likely at the right
+        w.flow.solve(goals);
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) if (auto const e = typeinfo_cast<EffectGameObject*>(o)) {
+            bool const collects = o->m_objectType == T::Collectible;
+            if (!collects && o->m_objectType != T::CustomRing && !e->m_isTouchTriggered) continue;
+            bool matters = w.items.contains(Recorder::counts(pl, o).first);
+            if (!matters && (!collects || e->m_collectibleIsToggleTrigger) && o->m_objectID != 901) matters = !Recorder::changes(pl, e->m_targetGroupID, o->m_objectID == 1268 || e->m_activateGroup).empty();
+            if (!matters && o->m_objectID == 901) matters = moving.contains(e->m_targetGroupID) || std::any_of(w.movers.begin(), w.movers.end(), [&](auto& m) { return m.object->belongsToGroup(e->m_targetGroupID); });
+            if (matters) w.wishes.push_back(e);
+        }
+        std::map<int, float> known;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) if (auto const e = typeinfo_cast<EffectGameObject*>(o); e && (o->m_objectType == T::Collectible || o->m_objectType == T::CustomRing || e->m_isTouchTriggered)) {
+            float takes = o->m_objectID == 901 ? e->m_duration : lasts(pl, e->m_targetGroupID, e->m_spawnOrdered, known) + (o->m_objectID == 1268 ? std::max(0.f, static_cast<SpawnTriggerGameObject*>(e)->m_spawnDelay) : 0);
+            if (takes > 1) w.buttons.push_back({e, static_cast<int>(std::min(takes, 180.f) * g.tps)});
+        }
+        w.toWish = w.flow;
+        walkWishes();
+        log::info("walk: {} groups, {} items, {} things that move, {} keys and buttons, {} that take a while", w.groups.size(), w.items.size(), w.movers.size(), w.wishes.size(), w.buttons.size());
+    }
+    // seconds until the last thing that a group of triggers moves or switches is done
+    static float lasts(GJBaseGameLayer* pl, int group, bool ordered, std::map<int, float>& known) {
+        if (group <= 0) return 0;
+        if (auto const it = known.find(group); it != known.end()) return it->second;
+        known[group] = 0; // while it is looked at: loops
+        auto const all = pl->getGroup(group);
+        if (!all) return 0;
+        float first = 1e9f, most = 0;
+        for (auto o : CCArrayExt<GameObject*>(all)) if (typeinfo_cast<EffectGameObject*>(o)) first = std::min(first, o->getPositionX());
+        auto const touches = [&](int id) { for (auto o : CCArrayExt<GameObject*>(pl->getGroup(id))) if (o->m_objectType != GameObjectType::Decoration) return true; return false; };
+        for (auto o : CCArrayExt<GameObject*>(all)) if (auto const e = typeinfo_cast<EffectGameObject*>(o); e && e->m_isSpawnTriggered) {
+            float const at = ordered ? (o->getPositionX() - first) / 311.58f : 0; // shortcut: at normal speed, it only has to know about how long
+            switch (o->m_objectID) {
+                case 1268: most = std::max(most, at + std::max(0.f, static_cast<SpawnTriggerGameObject*>(e)->m_spawnDelay) + lasts(pl, e->m_targetGroupID, e->m_spawnOrdered, known)); break;
+                case 1912: case 2068: if (auto const c = typeinfo_cast<ChanceTriggerGameObject*>(o)) for (auto& it : c->m_chanceObjects) most = std::max(most, at + lasts(pl, it.m_groupID, false, known)); break;
+                case 1049: if (touches(e->m_targetGroupID)) most = std::max(most, at); break;
+                case 901: case 1346: case 1347: case 1814: case 2067: case 3006: case 3007: case 3008: case 3016: if (touches(e->m_targetGroupID)) most = std::max(most, at + std::max(0.f, e->m_duration)); break;
+                case 3600: most = std::max(most, at);
+            }
+        }
+        return known[group] = most;
+    }
+    void walkWishes() {
+        auto& w = *a.walk;
+        std::vector<std::pair<float, float>> goals;
+        for (auto o : w.wishes) goals.emplace_back(o->getPositionX(), o->getPositionY());
+        w.toWish.solve(goals);
+        w.all.nearest = walk::Flow::kNone, w.all.nearer = w.all.tries;
+        for (auto& c : w.all.cells) if (auto const cp = static_cast<GenieCheckpoint*>(c.state.cp.data())) {
+            auto const at = cp->m_player1Checkpoint->m_position;
+            c.wish = w.toWish.from(at.x, at.y), w.all.nearest = std::min(w.all.nearest, c.wish);
+        }
+    }
+
+    // what is different in the level now: keys, coins, doors
+    uint64_t worldNow() {
+        uint64_t hash = 0;
+        for (auto& [id, n] : m_effectManager->m_itemCountMap) if (n && a.walk->items.contains(id)) hash += (static_cast<uint64_t>(id) << 32 ^ static_cast<uint32_t>(n)) * 0x9E3779B97F4A7C15ull;
+#ifdef GENIE_SELFTEST
+        a.walk->saves++;
+        for (int const id : a.walk->groups) if (!m_effectManager->isGroupEnabled(id)) a.walk->offs[id]++;
+        for (auto& [id, n] : m_effectManager->m_itemCountMap) if (n && a.walk->items.contains(id)) a.walk->offs[-id * 100000 - n]++;
+#endif
+        for (int const id : a.walk->groups) if (!m_effectManager->isGroupEnabled(id)) hash += static_cast<uint64_t>(id + 77777) * 0xC2B2AE3D27D4EB4Full;
+        return hash;
+    }
+
+    static CCPoint physical(GameObject* o) { return {static_cast<float>(o->m_positionX), static_cast<float>(o->m_positionY)}; } // the node only moves when it is drawn
+
+    // did somebody set off something that takes a while, or is it over
+    void walkWatch() {
+        auto& w = *a.walk;
+        for (auto& b : w.buttons) if (!std::exchange(b.done, b.object->m_activatedByPlayer1 || b.object->m_activatedByPlayer2) && b.done && g.frame + b.takes > w.due) w.due = g.frame + b.takes, w.by = static_cast<int>(&b - w.buttons.data());
+        if (w.by >= 0 && g.frame >= w.due) {
+            if (!std::exchange(w.buttons[w.by].over, true)) {
+                w.all.holds = 0;
+                for (auto& c : w.all.cells) { if (c.state.by == w.by) c.due = 0; w.all.holds += c.due > c.frame; }
+            }
+            w.past += static_cast<uint64_t>(w.by + 1) * 0xD6E8FEB86659FD93ull, w.by = -1;
+        }
+    }
+
+    void walkSave(PlayLayer* pl) {
+        auto& w = *a.walk;
+        auto cut = [](double v, double size) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(v / size))) & 0xffff; };
+        auto mix = [](uint64_t h, uint64_t v) { return (h ^ v) * 0x100000001B3ull ^ h >> 29; };
+        int const detail = w.all.detail();
+        walkWatch();
+        uint64_t const world = worldNow() + w.past;
+        uint64_t place = mix(14695981039346656037ull, world), key = 0;
+        for (auto p : {m_player1, m_player2}) {
+            if (!p || (p == m_player2 && !m_gameState.m_isDualMode)) break;
+            place = mix(mix(mix(place, cut(p->m_position.x, 30)), cut(p->m_position.y, 30)), static_cast<uint64_t>(p->getActiveMode()) << 2 | p->m_isUpsideDown << 1 | (p->m_vehicleSize != 1.f));
+            double const vx = p->m_platformerXVelocity, vy = p->m_yVelocity;
+            auto const sign = [](double v) { return v > 1 ? 2ull : v < -1 ? 0ull : 1ull; };
+            key = mix(key, detail > 0 ? cut(vx, detail > 1 ? 1.5 : 3) << 16 | cut(vy, detail > 1 ? 3 : 7) : sign(vx) << 16 | sign(vy));
+            if (detail > 1) key = mix(key, cut(p->m_position.x, 10) << 16 | cut(p->m_position.y, 10));
+        }
+        Walk::Mover* close = nullptr;
+        float least = 700; // about what somebody sees
+        for (auto& m : w.movers) if (float const d = m_player1->m_position.getDistance(physical(m.object)); d < least) least = d, close = &m;
+        bool const holds = w.by >= 0;
+        if (holds) place = mix(place, g.frame / static_cast<int>(g.tps)); // later is further then
+        w.waits = close || holds;
+        if (close && least < 100) { // on a lift: which way it goes
+            auto const by = physical(close->object) - close->was;
+            place = mix(place, (by.x > .1f ? 2 : by.x < -.1f) * 3 + (by.y > .1f ? 2 : by.y < -.1f));
+        }
+        for (auto& m : w.movers) m.was = physical(m.object);
+        if (detail > 2) key = mix(key, g.frame / static_cast<int>(g.tps / 2)); // things that move are somewhere else then
+        auto const at = m_player1->m_position;
+        float const away = w.flow.from(at.x, at.y);
+        if (g.frame == 0) w.whole = std::max(1.f, away < walk::Flow::kNone ? away : 1.f);
+        float const before = w.all.best;
+        size_t const known = w.all.cells.size();
+        uint64_t const area = mix(mix(7, cut(at.x, 60)), cut(at.y, 60));
+        if (std::erase_if(w.wishes, [](auto o) { return o->m_activatedByPlayer1 || o->m_activatedByPlayer2 || (o->m_objectType == GameObjectType::Collectible && o->m_isDisabled); })) walkWishes(); // and it is still alive
+        auto spot = w.all.reach(mix(place, key), place, area, world, away, g.frame, w.wishes.empty() ? walk::Flow::kNone : w.toWish.from(at.x, at.y), holds && !w.buttons[w.by].over ? w.due : 0);
+        if (w.all.best < before && g.frame) {
+            autoStats.best = std::clamp(100 * (1 - w.all.best / w.whole), autoStats.best, 99.9f);
+            a.furthest = camera();
+            a.gold = a.path;
+            a.improved = true;
+        }
+        if (!spot) return;
+        if (w.all.cells.size() > known) w.newAt = g.frame;
+        auto& in = g.macro.inputs;
+        a.pathed = std::min(a.pathed, a.path.size());
+        a.route = std::make_shared<Leg const>(a.route, std::vector<Input>(in.begin() + a.routed, in.end()), std::vector<Dot>(a.path.begin() + a.pathed, a.path.end()));
+        a.routed = in.size();
+        a.pathed = a.path.size();
+        *spot = {g.frame ? pl->createCheckpoint() : nullptr, a.route, a.held, w.ran, w.due, w.by, w.past};
+        if (w.all.cells.size() % 64 == 0) {
+            if (!a.memoryAtStart) a.memoryAtStart = memoryUsed();
+            if (memoryUsed() > a.memoryAtStart + (static_cast<size_t>(g.autoMemory) << 20)) w.all.max = std::clamp<size_t>(w.all.cells.size(), 200, w.all.max);
+        }
+    }
+
+    void walkRestore(PlayLayer* pl) {
+        auto& w = *a.walk;
+        Walk::Place from;
+        if (!w.all.cells.empty()) from = w.all.pick(a.rng).state;
+        pl->m_checkpointArray->removeAllObjects();
+        pl->m_isPracticeMode = from.cp != nullptr;
+        if (from.cp) pl->m_checkpointArray->addObject(from.cp);
+        quickReset(pl);
+        auto& in = g.macro.inputs;
+        in.clear();
+        a.path.clear();
+        std::vector<Leg const*> legs;
+        for (auto l = from.route.get(); l; l = l->before.get()) legs.push_back(l);
+        for (auto l = legs.rbegin(); l != legs.rend(); ++l) in.insert(in.end(), (*l)->inputs.begin(), (*l)->inputs.end());
+        for (size_t i = std::min<size_t>(legs.size(), 400); i-- > 0;) a.path.insert(a.path.end(), legs[i]->path.begin(), legs[i]->path.end());
+        a.route = from.route;
+        a.routed = in.size();
+        a.pathed = a.path.size();
+        a.held = from.held;
+        w.ran = from.ran;
+        w.due = from.due, w.by = from.by, w.past = from.past;
+        for (auto& b : w.buttons) b.done = b.object->m_activatedByPlayer1 || b.object->m_activatedByPlayer2;
+        for (int p = 0; p < 2; p++) w.legs[p] = {w.ran[p], a.held[p]};
+        a.cut = w.newAt = g.frame;
+        a.died = a.completed = a.restore = a.planning = false;
+        for (auto& m : w.movers) m.was = physical(m.object);
+        if (w.all.cells.empty()) walkSave(pl);
+    }
+
+    void walkPress(int f) {
+        auto& w = *a.walk;
+        for (int p = 0; p < players(); p++) {
+            auto const player = p ? m_player2 : m_player1;
+            if (!player) break;
+            auto& l = w.legs[p];
+            l.next(a.rng, f, f >= l.dirUntil ? (w.all.wishing ? w.toWish : w.flow).way(player->m_position.x, player->m_position.y) : 0, player->isFlying(), w.waits, g.tps / 240);
+            if (l.dir != w.ran[p]) {
+                if (w.ran[p]) autoPress({f, w.ran[p] < 0 ? 2 : 3, p == 1, false});
+                if (l.dir) autoPress({f, l.dir < 0 ? 2 : 3, p == 1, true});
+                w.ran[p] = l.dir;
+            }
+            if (l.jump != a.held[p]) autoPress({f, 1, p == 1, l.jump});
+        }
+    }
+
+    void walkFrame(PlayLayer* pl, std::chrono::steady_clock::time_point end) {
+        if (!a.walk) walkBegin(pl);
+        auto& w = *a.walk;
+        int const step = std::max(1, static_cast<int>(g.tps / 10)); // every call into the game costs as much as 20 ticks
+        do {
+            using clock = std::chrono::steady_clock;
+            auto spent = [t = clock::now()](double& ms) mutable { auto const now = clock::now(); ms += std::chrono::duration<double, std::milli>(now - std::exchange(t, now)).count(); };
+            if (a.restore) walkRestore(pl), spent(autoStats.restoreMs);
+            int const before = g.frame;
+            runTicks(step - g.frame % step);
+            spent(autoStats.tickMs);
+            autoStats.ticks += g.frame - before;
+            autoStats.planTicks += g.frame - before;
+            if (a.completed && !a.died) {
+                log::info("walk: at the end after {} tries, tick {}, {} places", autoStats.tries, g.frame, w.all.cells.size());
+                autoStats.best = 100;
+                a.gold = a.path;
+                return autoFinish(pl);
+            }
+            if (!a.died) walkSave(pl);
+            spent(autoStats.saveMs);
+            if (a.died || g.frame > std::max(w.newAt, w.legs[0].waited) + 1.5 * g.tps) autoStats.tries++, a.restore = true;
+        } while (g.mode == Mode::Auto && std::chrono::steady_clock::now() < end);
+    }
+
+    // it did not survive from 0%: only what really happened there counts
+    void walkAgain() {
+        auto& w = *a.walk;
+        auto const max = w.all.max;
+        w.all = {};
+        w.all.max = max;
+        a.route = nullptr;
+        a.routed = 0;
+        a.verifying = autoStats.verifying = false;
+        auto& in = g.macro.inputs;
+        a.fresh.insert(a.fresh.begin(), Node{});
+        for (auto& n : a.fresh) {
+            if (n.frame >= a.deathTick) break;
+            a.route = std::make_shared<Leg const>(a.route, std::vector<Input>(in.begin() + a.routed, in.begin() + n.inputs), std::vector<Dot>{});
+            a.routed = n.inputs;
+            std::array<int, 2> ran{};
+            for (size_t i = 0; i < n.inputs; i++) if (in[i].button != 1) ran[in[i].p2] = in[i].down ? in[i].button == 2 ? -1 : 1 : 0;
+            float away = w.whole;
+            if (n.cp) {
+                auto const at = static_cast<GenieCheckpoint*>(n.cp.data())->m_player1Checkpoint->m_position;
+                away = w.flow.from(at.x, at.y);
+            }
+            if (auto spot = w.all.reach(n.frame + 1, n.frame + 1, 0, 0, away, n.frame)) {
+                auto const it = w.waited.find(n.frame);
+                auto const wait = it != w.waited.end() ? it->second : Walk::Wait{0, -1, 0};
+                *spot = {n.cp, a.route, n.held, ran, wait.due, wait.by, wait.past};
+            }
+        }
+    }
+
     static int searchSpacing() { return std::clamp(static_cast<int>(g.tps / 10), 8, 1500); }
 
     void autoDeath() {
@@ -1594,6 +1961,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             g.macro.inputs = a.best;
             return setMode(Mode::Off);
         }
+        if (a.verifying && a.walk) return walkAgain();
         if (a.verifying) { // what really happens from 0% replaces everything
             a.explorer = {};
             a.route = nullptr;
@@ -1633,6 +2001,12 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     }
 
     void autoSave(PlayLayer* pl) {
+        if (a.verifying && a.walk) {
+            auto& w = *a.walk;
+            if (w.waited.empty() || w.waited.rbegin()->first > g.frame) w.waited.clear(), w.due = 0, w.by = -1, w.past = 0;
+            walkWatch();
+            w.waited[g.frame] = {w.due, w.by, w.past};
+        }
         if (auto cp = pl->createCheckpoint()) a.fresh.push_back({cp, g.frame, g.macro.inputs.size(), a.held});
     }
 
@@ -1657,9 +2031,10 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             return;
         }
         bool const p2 = a.base[a.trimAt].p2;
+        int const button = a.base[a.trimAt].button;
         std::vector<Input> flips;
         size_t left = a.trimSize * 2;
-        size_t const ahead = std::count_if(a.base.begin() + a.trimAt, a.base.end(), [&](auto& i) { return i.p2 == p2; });
+        size_t const ahead = std::count_if(a.base.begin() + a.trimAt, a.base.end(), [&](auto& i) { return i.p2 == p2 && i.button == button; });
         if (ahead < left) left = a.merging ? 4 : 2;
         if (ahead < left) { // one hold cannot be merged
             a.trimAt++;
@@ -1667,7 +2042,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
         a.best.clear();
         for (size_t i = 0; i < a.base.size(); i++) {
-            if (i >= a.trimAt && flips.size() < left && a.base[i].p2 == p2) flips.push_back(a.base[i]);
+            if (i >= a.trimAt && flips.size() < left && a.base[i].p2 == p2 && a.base[i].button == button) flips.push_back(a.base[i]);
             else a.best.push_back(a.base[i]);
         }
         a.trimFrom = flips.front().frame;
@@ -1999,7 +2374,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         for (int t = 0; t < static_cast<int>(way.size()) && !s.dead; t++) if (sim::Sim(*p.world, s).tick(way[t]); !see(p.from + t + 1, s)) break;
         if (!after || after->frame >= p.world->ticks()) return false;
         auto& frame = p.world->frames[after->frame];
-        p.beatStep = static_cast<float>(speed * sim::speedOf(speed).x * frame.dt);
+        p.beatStep = static_cast<float>(speed * sim::speedOf(speed).x * p.world->dtOf(frame));
         p.beat = {after->frame, (after->p[0].x - frame.x) / p.beatStep, 255};
         p.beatFrom = std::max(0, first - tps);
         sim::Solver::Options o;
@@ -2014,22 +2389,85 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         });
         return true;
     }
+    // Does it take these groups away from somebody below them (or above), maybe through others that it sets off? 1 yes, -1 the other way, 0 neither
+    static int takesAway(GJBaseGameLayer* pl, EffectGameObject* e, std::set<int> const& groups, bool above, std::set<int>& seen) {
+        int const target = e->m_targetGroupID;
+        if (target <= 0) return 0;
+        if (e->m_objectID == 1268) {
+            if (!seen.insert(target).second) return 0;
+            int all = 0;
+            for (auto o : CCArrayExt<GameObject*>(pl->getGroup(target))) if (auto next = typeinfo_cast<EffectGameObject*>(o); next && o->m_isTrigger) {
+                int const one = takesAway(pl, next, groups, above, seen);
+                if (one < 0) return -1; // the same block can do both
+                all |= one;
+            }
+            return all;
+        }
+        if (!groups.contains(target)) return 0;
+        if (e->m_objectID == 1049) return e->m_activateGroup ? -1 : 1;
+        if (e->m_objectID != 901) return Recorder::movesThings(e);
+        if (e->m_lockToPlayerX || e->m_lockToPlayerY || e->m_lockToCameraX || e->m_lockToCameraY) return 0;
+        auto by = e->m_moveOffset;
+        if (e->m_useMoveTarget) { // to where another group is
+            auto const first = [&](int group) { auto all = group > 0 ? pl->getGroup(group) : nullptr; return all && all->count() ? static_cast<GameObject*>(all->objectAtIndex(0)) : nullptr; };
+            auto const to = first(e->m_centerGroupID), from = first(e->m_targetModCenterID > 0 ? e->m_targetModCenterID : target);
+            if (!to || !from) return 0;
+            by = to->m_startPosition - from->m_startPosition;
+        }
+        return by.y ? (by.y > 0) == above ? 1 : -1 : by.x != 0;
+    }
+    // What is in the way at the end of these inputs may only be there because it missed a trigger, like the ceiling in Dash that goes up when you jump against the blocks.
+    // First all of those at once, that is how such a part is meant. Then one by one from the closest on
+    std::vector<GameObject*> pilotMover(std::vector<uint8_t> const& way) {
+        auto& p = a.pilot;
+        auto s = std::prev(p.real.upper_bound(p.from))->second;
+        s.dead = false;
+        for (auto hold : way) if (!s.dead) sim::Sim(*p.world, s).tick(hold);
+        if (p.world->frames[std::clamp(s.frame, 0, p.world->ticks() - 1)].sideways) return {}; // x is something else there
+        std::set<uint32_t> killers;
+        bool above = true;
+        for (uint8_t hold : {0, 3}) {
+            auto one = s;
+            for (int t = 0; t < g.tps * p.world->sub && !one.dead; t++) sim::Sim(*p.world, one).tick(hold);
+            if (!one.dead || !one.killer) continue;
+            killers.insert(one.killer);
+            auto& f = p.world->frames[std::clamp(one.frame, 0, p.world->ticks() - 1)]; // where it was then, in the game it is somewhere else by now
+            for (uint32_t i = f.at; i < f.at + f.others + f.solids + f.hazards; i++) if (auto& o = p.world->objects[p.world->nearby[i]]; o.id == one.killer) above = o.y > one.p[0].y;
+        }
+        std::set<int> groups;
+        for (auto o : CCArrayExt<GameObject*>(m_objects)) if (killers.contains(static_cast<uint32_t>(o->m_uniqueID)) && !a.tape.opens(o)) for (int i = 0; i < o->m_groupCount; i++) groups.insert((*o->m_groups)[i]);
+        if (groups.empty()) return {};
+        float const x = s.p[0].x, y = s.p[0].y;
+        auto const place = [](GameObject* o) { return o->m_startPosition.x; };
+        std::vector<GameObject*> all;
+        for (auto o : a.planner.switches) {
+            std::set<int> seen;
+            if (place(o) > x - 1500 && place(o) < x + 600 && std::abs(o->m_startPosition.y - y) < 120 /* others belong to another lane or are out of reach */ && takesAway(this, static_cast<EffectGameObject*>(o), groups, above, seen) > 0) all.push_back(o);
+        }
+        if (std::any_of(all.begin(), all.end(), [&](auto o) { return place(o) < x && !p.touched.contains(o) && !p.visit.contains(o); }) && p.families.insert(groups).second) return all;
+        std::erase_if(all, [&](auto o) { return place(o) > x || p.touched.contains(o) || (x <= p.stuck + 15 && p.tried.contains(o)); });
+        if (all.empty()) return {};
+        return {*std::max_element(all.begin(), all.end(), [&](auto l, auto r) { return place(l) < place(r); })};
+    }
     // stuck at x with the triggers like this
-    bool pilotSwitch(float x) {
+    bool pilotSwitch(float x, std::vector<GameObject*> const& all) {
         auto& p = a.pilot;
         auto const place = [](GameObject* o) { return o->m_startPosition.x; };
-        auto const next = pilotNext(x);
         if (x > p.stuck + 15) p.stuck = x, p.tried.clear();
         else a.tape.avoid = p.oldAvoid, p.visit = p.oldVisit;
         p.oldAvoid = a.tape.avoid, p.oldVisit = p.visit;
-        if (!next) return false;
-        for (auto o : a.planner.switches) if (std::abs(place(o) - place(next)) < 15) {
-            p.tried.insert(o);
-            if (p.touched.contains(next)) a.tape.avoid.insert(o), p.visit.erase(o);
-            else a.tape.avoid.erase(o), p.visit.insert(o);
+        if (all.empty()) return false;
+        p.cut = 1e9f;
+        for (auto next : all) {
+            bool const leave = all.size() == 1 && p.touched.contains(next);
+            for (auto o : a.planner.switches) if (std::abs(place(o) - place(next)) < 15) {
+                if (all.size() == 1) p.tried.insert(o);
+                if (leave) a.tape.avoid.insert(o), p.visit.erase(o);
+                else a.tape.avoid.erase(o), p.visit.insert(o);
+            }
+            p.cut = std::min(p.cut, place(next) - 60);
+            log::info("pilot: stuck at {:.0f}, {} the trigger at {:.0f}", x, leave ? "avoids" : "goes to", place(next));
         }
-        p.cut = place(next) - 60;
-        log::info("pilot: stuck at {:.0f}, {} the trigger at {:.0f}", x, p.touched.contains(next) ? "avoids" : "goes to", place(next));
         return true;
     }
 
@@ -2176,7 +2614,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
         p.solver->stop();
         auto const way = p.solver->inputs();
-        if (result != sim::Solver::Solved && sub == 1 && p.narrow.empty() && flown && lasted > p.beaten + g.tps / 4 && pilotBeat(way, lasted)) return;
+        auto const mover = result != sim::Solver::Solved && flown ? pilotMover(way) : std::vector<GameObject*>{}; // before asking for more TPS, that takes longer
+        if (mover.empty() && result != sim::Solver::Solved && sub == 1 && p.narrow.empty() && flown && lasted > p.beaten + g.tps / 4 && pilotBeat(way, lasted)) return;
         if (result == sim::Solver::Solved && g.autoTps && !p.settled && p.slow > 0 && p.whole && g.tps <= kGapTps) { // now the lowest one for all of it, but that may not take long
             p.settled = true;
             sim::Solver::Options o;
@@ -2194,7 +2633,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         // does the jump exist at this rate? asked when going back did not help, or right away in a level that needed more before
         // or when the gap there is too small to turn around in
         bool const asks = early || p.raised || p.cycles > 0 || (!p.afresh && !p.closed && p.back > 0 && (p.from == 0 || p.back >= 4 * g.tps));
-        if (result != sim::Solver::Solved && flown && p.narrow.empty() && g.autoTps && g.tps < kMaxTps && lasted > (asks ? p.measured : std::max(p.measured, p.gapped))) {
+        if (mover.empty() && result != sim::Solver::Solved && flown && p.narrow.empty() && g.autoTps && g.tps < kMaxTps && lasted > (asks ? p.measured : std::max(p.measured, p.gapped))) {
             p.gapped = lasted + static_cast<int>(g.tps / 4);
             auto s = std::prev(p.real.upper_bound(p.from))->second, close = s, wall = s; // from 3 s before the wall to 3 s behind it
             s.dead = close.dead = wall.dead = false;
@@ -2258,6 +2697,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         bool const look = result != sim::Solver::Solved && (nearer || turned || strays());
         p.look = look;
         if (look) p.flown = lasted;
+        else if (!mover.empty()) pilotSwitch(p.solver->reached(), mover);
         else if (result != sim::Solver::Solved && (afresh || closed)) {
             if (!closed || !pilotClose()) p.back = static_cast<int>((closed ? 32 : 4) * g.tps);
             return pilotThink();
@@ -2272,7 +2712,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             return pilotThink();
         }
         else if (result != sim::Solver::Solved) {
-            if (!pilotSwitch(p.solver->reached())) {
+            auto const next = pilotNext(p.solver->reached());
+            if (!pilotSwitch(p.solver->reached(), next ? std::vector{next} : std::vector<GameObject*>{})) {
                 if (p.cycles > 1 && std::exchange(p.guessed, false)) p.sure = true, p.must = {}; // maybe it is one of the orbs it cant get
                 if (!p.cycles++ && p.measured < std::numeric_limits<int>::max()) p.measured = -1; // now it may take longer
                 if (!p.narrow.empty()) {
@@ -2329,6 +2770,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                 for (std::string line; std::getline(in, line);) if (int frame, down, second = 0; std::sscanf(line.c_str(), "m %d %d %d", &frame, &down, &second) >= 2) a.redo.push_back({frame, 1, second != 0, down != 0});
             }
             a.tape.begin(this, g.frame);
+            a.tape.w.steps = 1; // looks at every step
             a.taping = s_check = true;
             a.scouting = a.redo.empty();
             log::info("tape: ready after {:.0f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -2363,9 +2805,16 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (static auto const file = Mod::get()->getLaunchArgument("tape"); file) return tapeRun(pl, *file);
         if (static bool const old = Mod::get()->getLaunchFlag("old"); old) a.pilot.phase = Pilot::Off;
 #endif
-        if (a.shortenOnly || g.legacy) a.pilot.phase = Pilot::Off; // only knows 2.2 physics
+        if (a.shortenOnly || m_levelSettings->m_platformerMode) a.pilot.phase = Pilot::Off;
         if (a.pilot.phase != Pilot::Off) {
             pilotFrame(pl, end);
+            if (g.mode == Mode::Auto && g.autoCamera) drawView(pl);
+            if (g.mode == Mode::Auto) drawSearch();
+            a.searched = clock::now();
+            return;
+        }
+        if (m_levelSettings->m_platformerMode && !a.verifying && !a.trimming) {
+            walkFrame(pl, end);
             if (g.mode == Mode::Auto && g.autoCamera) drawView(pl);
             if (g.mode == Mode::Auto) drawSearch();
             a.searched = clock::now();
@@ -2396,6 +2845,9 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             runTicks(std::min(toSave, !a.verifying && !a.trimming && g.frame < a.cut ? a.cut - g.frame : chunk));
             autoStats.tickMs += std::chrono::duration<double, std::milli>(clock::now() - t0).count();
             autoStats.ticks += g.frame - before;
+            // a platformer level never ends when somebody just stands there
+            if (!m_levelSettings->m_platformerMode && !a.completed && !a.died && where(m_player1).x > m_levelLength + 600) a.died = true, a.deathTick = g.frame; // flew past the end, that one never comes
+            if (m_levelSettings->m_platformerMode && !a.completed && !a.died && g.frame > (a.best.empty() ? 0 : a.best.back().frame) + 5 * g.tps) a.died = true, a.deathTick = g.frame;
             if (a.converged) trimAccept();
             else if (a.completed) autoFinish(pl);
             else if (a.died || (a.trimming && !a.thorough && g.frame > a.trimTo + 3 * g.tps)) autoDeath();
@@ -2579,6 +3031,10 @@ struct $modify(GenieGame, GJBaseGameLayer) {
     void gameEventTriggered(GJGameEvent event, int material, int player) {
         if (!g.simulating) GJBaseGameLayer::gameEventTriggered(event, material, player);
     }
+    void toggleGroupTriggered(int group, bool on, gd::vector<int> const& remap, int trigger, int control) {
+        if (!g.simulating) GJBaseGameLayer::toggleGroupTriggered(group, on, remap, trigger, control);
+    }
+    void pickupItem(EffectGameObject* o) { if (!g.simulating) GJBaseGameLayer::pickupItem(o); }
 };
 
 struct $modify(CCEGLView) {
@@ -2596,6 +3052,29 @@ struct $modify(EffectGameObject) {
         if (!g.simulating) EffectGameObject::triggerObject(layer, id, remap);
     }
 };
+struct $modify(GJEffectManager) { // it spawns them in the next tick, and that is a real one
+    void spawnGroup(int group, float delay, bool ordered, gd::vector<int> const& remap, int trigger, int control) {
+        if (!g.simulating) GJEffectManager::spawnGroup(group, delay, ordered, remap, trigger, control);
+    }
+};
+// these have their own one, and the ghost of the drawn path set them off: an orb far ahead already spawned its triggers
+#define GENIE_GHOSTPROOF(Kind) struct $modify(Kind) { \
+    void triggerObject(GJBaseGameLayer* layer, int id, gd::vector<int> const* remap) { if (!g.simulating) Kind::triggerObject(layer, id, remap); } \
+};
+GENIE_GHOSTPROOF(SpawnTriggerGameObject)
+GENIE_GHOSTPROOF(CountTriggerGameObject)
+GENIE_GHOSTPROOF(ItemTriggerGameObject)
+GENIE_GHOSTPROOF(RandTriggerGameObject)
+GENIE_GHOSTPROOF(SequenceTriggerGameObject)
+GENIE_GHOSTPROOF(TimerTriggerGameObject)
+GENIE_GHOSTPROOF(TransformTriggerGameObject)
+GENIE_GHOSTPROOF(CameraTriggerGameObject)
+GENIE_GHOSTPROOF(ArtTriggerGameObject)
+GENIE_GHOSTPROOF(TriggerControlGameObject)
+GENIE_GHOSTPROOF(EndTriggerGameObject)
+GENIE_GHOSTPROOF(EventLinkTrigger)
+GENIE_GHOSTPROOF(CheckpointGameObject)
+#undef GENIE_GHOSTPROOF
 // a branch can still use an orb that another branch already took
 struct $modify(EnhancedGameObject) {
     void activatedByPlayer(PlayerObject* p) {
@@ -2814,6 +3293,16 @@ struct $modify(GeniePlay, PlayLayer) {
         PlayLayer::playEndAnimationToPos(pos);
     }
 
+    void activatePlatformerEndTrigger(EndTriggerGameObject* object, gd::vector<int> const& remapKeys) {
+        if (g.simulating) return;
+        if (g.mode == Mode::Auto) { a.completed = true; return; }
+        if (g.mode == Mode::Play) log::info("macro completed the level at tick {}", g.frame);
+        PlayLayer::activatePlatformerEndTrigger(object, remapKeys);
+    }
+    void checkpointActivated(CheckpointGameObject* object) {
+        if (g.mode != Mode::Auto) PlayLayer::checkpointActivated(object); // the search would start there instead of where it wants to
+    }
+
     // safe mode: test mode saves nothing, no progress no stats no rewards
     template <class F>
     void countless(F f) {
@@ -2879,7 +3368,6 @@ void setMode(Mode mode) {
     auto pl = PlayLayer::get();
     if (mode == Mode::Auto) {
         if (!pl) { autoStats.result = "Open a level first"; return; }
-        if (pl->m_levelSettings->m_platformerMode) { autoStats.result = "Platformer levels are not supported by the Pathfinder"; return; }
         pl->removeAllCheckpoints();
     }
     if (g.autoTps) {
@@ -2942,6 +3430,11 @@ std::string dumpSearch(std::filesystem::path const& path) {
     std::ofstream out(path);
     out << deathLog;
     for (auto& i : a.furthestInputs) out << "m " << i.frame << ' ' << i.down << '\n';
+    if (a.walk) for (auto& [id, n] : a.walk->offs) out << "g " << id << ' ' << n << ' ' << a.walk->saves << '\n';
+    if (a.walk) for (auto& c : a.walk->all.cells) if (c.state.cp) {
+        auto const p = static_cast<GenieCheckpoint*>(c.state.cp.data())->m_player1Checkpoint->m_position;
+        out << "w " << c.frame << ' ' << p.x << ' ' << p.y << ' ' << c.tries << ' ' << c.away << ' ' << c.world % 1000 << ' ' << c.due << '\n';
+    }
     int l = 0, cells = 0;
     for (auto& layer : a.explorer.layers) {
         for (auto& r : layer.regions) for (auto& c : r.cells) if (c.state.cp) {
@@ -2956,7 +3449,7 @@ std::string dumpSearch(std::filesystem::path const& path) {
         if (o->m_objectType != GameObjectType::Decoration)
             out << "o " << static_cast<int>(o->m_objectType) << ' ' << b.getMinX() << ' ' << b.getMinY() << ' ' << b.getMaxX() << ' ' << b.getMaxY() << ' ' << o->m_objectID << '\n';
     }
-    return fmt::format("{} layers, {} cells, window {}, limit {}, {} sweeps, {} of {} objects reset", l, cells, a.explorer.window, a.explorer.limit, a.explorer.sweeps, a.resettable->count(), PlayLayer::get()->m_objects->count());
+    return fmt::format("{} layers, {} cells, window {}, limit {}, {} sweeps, {} of {} objects reset", l, cells, a.explorer.window, a.explorer.limit, a.explorer.sweeps, a.resettable ? a.resettable->count() : 0, PlayLayer::get()->m_objects->count());
 }
 #endif
 

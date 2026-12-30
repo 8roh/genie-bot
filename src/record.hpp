@@ -27,6 +27,8 @@ public:
         avoid = std::move(keep);
         w.first = tick;
         w.sub = sim::subOf(g.tps);
+        w.exact = g.legacy;
+        w.steps = g.substeps();
         w.sectionX = 1 / gl->m_sectionXFactor, w.sectionY = 1 / gl->m_sectionYFactor;
         w.ceiling = gl->m_maxGameplayY;
         w.end = gl->m_levelLength;
@@ -44,31 +46,37 @@ public:
         bool wander = false; // may go somewhere that is not further on
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) {
             wander |= o->m_objectID == 2900; // rotates the gameplay
+            if (o->m_uniqueID >= static_cast<int>(known.size())) known.resize(o->m_uniqueID + 1);
             if (!touchable(o) || o == gl->m_anticheatSpike) continue;
             if (auto e = geode::cast::typeinfo_cast<EffectGameObject*>(o)) wander |= e->m_isReverse || (o->m_objectID != 747 && (o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb));
             if (o->m_hasExtendedCollision) extended.push_back(o);
-            if (o->m_uniqueID >= static_cast<int>(known.size())) known.resize(o->m_uniqueID + 1);
             auto const c = static_cast<size_t>(std::max(0.f, o->getPositionX() / w.sectionX));
             if (c < 100000) {
                 if (w.heights.size() <= c) w.heights.resize(c + 1);
                 w.heights[c].push_back(o->getPositionY());
             }
         }
-        for (auto& c : w.heights) std::sort(c.begin(), c.end());
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1814) { // Follow Player Y
             auto t = static_cast<EffectGameObject*>(o);
             for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(t->m_targetGroupID))) if (touchable(it) && chasers.emplace(it, std::min(1.f, t->m_followYSpeed * 60 / static_cast<float>(g.tps))).second) followers.push_back(it);
         }
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (movesThings(o)) movers[static_cast<EffectGameObject*>(o)->m_targetGroupID]++;
         findGates(gl);
         findSwitches(gl);
         findLanes(gl);
-        // shortcut: just toggles that get activated by being passed and turn an orb, pad or portal off. a block, a move or a spawn trigger can be a frame off. until a level has a tight one
+        for (auto [o, much] : worth) if (auto const c = static_cast<size_t>(std::max(0.f, o->getPositionX() / w.sectionX)); !touchable(o) && c < 100000) { // somebody who is near a key is not lost
+            if (w.heights.size() <= c) w.heights.resize(c + 1);
+            w.heights[c].push_back(o->getPositionY());
+        }
+        for (auto& c : w.heights) std::sort(c.begin(), c.end());
+        for (size_t g = 0; g < w.gates.size(); g++) if (w.gates[g].timer && counted(items[g]) >= w.gates[g].need) opened[w.gates[g].timer - 1] = .001f; // shortcut: long ago, until a level gets recorded from the middle of a slow one
+        // shortcut: just toggles that get activated by being passed and take something away. what comes, moves or gets spawned can be a frame late over 1000 tps, until a level has a tight one
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1049) if (auto t = static_cast<EffectGameObject*>(o); !t->m_isTouchTriggered && !t->m_isSpawnTriggered && !t->m_activateGroup && t->m_targetGroupID > 0)
             for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(t->m_targetGroupID))) ends[it].insert(o->getPositionX());
         findOnce(gl);
         if (!wander) return;
         sim::Frame f;
-        f.dt = 60 / static_cast<float>(g.tps);
+        f.dt = 60 / static_cast<float>(g.tps * w.steps);
         f.zoom = gl->m_gameState.m_cameraZoom;
         f.gravity = p->m_gravityMod;
         for (float x = 0; x < w.end + kSide; x += sim::World::kPlace) f.x = x, see(f, x, 2), w.places.push_back(f);
@@ -93,9 +101,17 @@ public:
         f.left = layer->m_player1->m_isGoingLeft;
         if (float const lo = layer->getMinPortalY(), hi = layer->getMaxPortalY(); std::abs(hi - lo - gs.m_lastModeHeight / f.zoom) > .5f) f.lo = lo, f.hi = hi;
 
+        std::erase_if(comes, [&](auto o) { return o->m_isGroupDisabled && off.insert(o).second; }); // while nobody is there yet
+        for (size_t n = 0; n < w.gates.size(); n++) if (int const t = w.gates[n].timer; t && !opened[t - 1] && counted(items[n]) >= w.gates[n].need) opened[t - 1] = std::max(.001f, static_cast<float>(layer->m_player1->m_totalTime)); // in the last tick, and it starts to move in the next one
         chase = 1;
         f.followAt = static_cast<uint32_t>(w.nearby.size());
         for (auto o : followers) if (auto const i = update(o, o->m_outerSectionIndex, o->m_middleSectionIndex); i && w.objects[i].flags & (sim::FollowsX | sim::FollowsY)) add(i), f.follow++;
+        for (auto [o, n] : slid) { // those that may be here, wherever they rest
+            auto& way = w.slides[n - 1];
+            auto const [from, to] = std::minmax({0.f, sideways() ? way.y : way.x});
+            if (float const x = at(o->m_startPosition).x; !w.columns && (x + from - 300 > f.x || x + to + 300 < f.x)) continue;
+            if (auto const i = update(o, o->m_outerSectionIndex, o->m_middleSectionIndex)) add(i), f.follow++;
+        }
         f.chase = chase;
         float const x = at(layer->m_player1).x, x2 = gs.m_isDualMode ? at(layer->m_player2).x : x;
         see(f, x, 0);
@@ -184,91 +200,197 @@ public:
             sim::More m;
             m.turn = sim::Rotates | (p->m_isSideways ? sim::Sideways : 0) | (p->m_isGoingLeft ? sim::TurnsLeft : 0) | (p->m_isUpsideDown ? sim::TurnsDown : 0) | (!o->m_editVelocity ? 0 : o->m_overrideVelocity ? sim::SetsSpeed : sim::EditsSpeed) | (o->m_dontSlide ? sim::Stands : 0);
             m.forceY = o->m_velocityModY;
+            int other = 0; // the last turn in this tick
+            for (int at = w.frames.back().jump[i]; at; at = w.more[at - 1].next) if (w.more[at - 1].turn) other = at;
             if (was != p->m_isSideways) m.turn |= sim::Back;
-            else if (int const other = w.frames.back().jump[i]; other > 0 && w.more[other - 1].turn) { // changes nothing, the speed is that of the first one
-                auto const& first = w.more[other - 1];
-                m.turn = static_cast<uint8_t>((m.turn & (sim::Rotates | sim::Sideways | sim::TurnsLeft | sim::TurnsDown)) | (first.turn & (sim::EditsSpeed | sim::SetsSpeed | sim::Stands | sim::Back))), m.forceY = first.forceY;
+            else if (other) { // changes nothing, the speed is that of the first one
+                auto& first = w.more[other - 1];
+                first.turn = static_cast<uint8_t>((m.turn & (sim::Rotates | sim::Sideways | sim::TurnsLeft | sim::TurnsDown)) | (first.turn & (sim::EditsSpeed | sim::SetsSpeed | sim::Stands | sim::Back)));
+                continue;
             }
-            w.more.push_back(m);
-            w.frames.back().jump[i] = static_cast<int32_t>(w.more.size()); // shortcut: a teleport in the same tick gets lost, until a level has both
-            if (!w.second.empty()) w.second.back().jump[i] = w.frames.back().jump[i];
+            then(i, m);
         }
+    }
+    // after everything else that already happened to them in this tick
+    void then(int player, sim::More const& m) {
+        w.more.push_back(m);
+        int const at = static_cast<int>(w.more.size());
+        if (int last = w.frames.back().jump[player]) {
+            while (w.more[last - 1].next) last = w.more[last - 1].next;
+            w.more[last - 1].next = at;
+            return;
+        }
+        w.frames.back().jump[player] = at;
+        if (!w.second.empty()) w.second.back().jump[player] = at;
     }
     void jump(TeleportPortalObject* t, int player) { // a trigger does this, after the tick was already recorded
         sim::More m;
-        if (w.frames.empty() || !teleport(t, at(t->getRealPosition()), m)) return;
-        w.more.push_back(m);
-        w.frames.back().jump[player] = static_cast<int32_t>(w.more.size());
-        if (!w.second.empty()) w.second.back().jump[player] = w.frames.back().jump[player];
+        if (!w.frames.empty() && teleport(t, at(t->getRealPosition()), m)) then(player, m);
     }
 
-    // what disappears when a trigger does this to a group
-    static void switchedOff(GJBaseGameLayer* gl, int group, bool on, int depth, std::vector<GameObject*>& out, bool blocks = false) {
-        if (group <= 0 || depth > 4) return;
+    struct Item { int id = 0; std::vector<EffectGameObject*> orbs; GameObject* gone = nullptr; bool comes = false; std::vector<std::pair<GameObject*, int>> of; }; // counted by the game, or how many of these were used, or if that one is gone (or there), or what all of these gave
+    // what comes, goes and moves when a trigger does this to a group, and after how many seconds
+    struct Change { GameObject* object; bool appears = false; float delay = 0; EffectGameObject* move = nullptr; };
+    static void changes(GJBaseGameLayer* gl, int group, bool on, float delay, std::vector<Change>& out, std::set<std::pair<int, bool>>& seen) {
+        if (group <= 0 || seen.size() > 200 || !seen.insert({group, on}).second) return;
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(group))) {
-            if (!on) { if (o->m_objectType == GameObjectType::Hazard || (blocks && o->m_objectType == GameObjectType::Solid)) out.push_back(o); }
-            else if (o->m_objectID == 1049 || o->m_objectID == 1268) { // toggle, spawn
+            if (on && (o->m_objectID == 1049 || o->m_objectID == 1268)) { // toggle, spawn
                 auto t = static_cast<EffectGameObject*>(o);
-                switchedOff(gl, t->m_targetGroupID, o->m_objectID == 1268 || t->m_activateGroup, depth + 1, out, blocks);
+                changes(gl, t->m_targetGroupID, o->m_objectID == 1268 || t->m_activateGroup, delay + (o->m_objectID == 1268 ? std::max(0.f, static_cast<SpawnTriggerGameObject*>(o)->m_spawnDelay) : 0), out, seen);
             }
+            else if (on && o->m_objectID == 901) {
+                auto t = static_cast<EffectGameObject*>(o);
+                if (t->m_lockToPlayerX || t->m_lockToPlayerY || t->m_lockToCameraX || t->m_lockToCameraY || t->m_useMoveTarget || t->m_targetGroupID <= 0) continue; // shortcut: just those that go a fixed way, the others are where the recording had them
+                for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(t->m_targetGroupID))) if (touchable(it)) out.push_back({it, false, delay, t});
+            }
+            else if (touchable(o)) out.push_back({o, on, delay});
         }
     }
-    // count triggers that remove a hazard after enough toggle orbs
-    void findGates(GJBaseGameLayer* gl) {
-        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1611 && w.gates.size() < sim::kGates) {
+    static std::vector<Change> changes(GJBaseGameLayer* gl, int group, bool on) {
+        std::vector<Change> out;
+        std::set<std::pair<int, bool>> seen;
+        changes(gl, group, on, 0, out, seen);
+        return out;
+    }
+    static bool passed(EffectGameObject* t) { return !t->m_isTouchTriggered && !t->m_isSpawnTriggered; } // everybody who gets there sets it off
+    // what touching or clicking it adds to which item, less than 0 = takes away
+    static std::pair<int, int> counts(GJBaseGameLayer* gl, GameObject* o) {
+        auto e = geode::cast::typeinfo_cast<EffectGameObject*>(o);
+        if (!e) return {};
+        auto const pickup = [](GameObject* it) -> std::pair<int, int> {
+            if (it->m_objectID == 1817) { auto t = static_cast<CountTriggerGameObject*>(it); return t->m_isOverride ? std::pair{0, 0} : std::pair{t->m_itemID, t->m_pickupCount}; }
+            if (it->m_objectID != 3619) return {};
+            auto t = static_cast<ItemTriggerGameObject*>(it); // shortcut: plus or minus a number, those that multiply or use other items do nothing here. until a level needs that
+            bool const plain = t->m_targetItemMode == 1 && !t->m_item1Mode && !t->m_item2Mode && (t->m_resultType1 == 1 || t->m_resultType1 == 2);
+            return plain ? std::pair{t->m_targetGroupID, static_cast<int>(t->m_resultType1 == 2 ? -t->m_mod1 : t->m_mod1)} : std::pair{0, 0};
+        };
+        if (o->m_objectType == GameObjectType::Collectible && e->m_collectibleIsPickupItem) return {e->m_itemID, e->m_subtractCount ? -1 : 1};
+        if (o->m_objectID == 1817 || o->m_objectID == 3619) return e->m_isTouchTriggered ? pickup(o) : std::pair{0, 0};
+        if (o->m_objectType != GameObjectType::CustomRing && !((o->m_objectID == 1049 || o->m_objectID == 1268) && e->m_isTouchTriggered)) return {};
+        if (e->m_targetGroupID > 0) for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(e->m_targetGroupID))) if (it->m_objectID == 1817 || it->m_objectID == 3619) return pickup(it);
+        return {};
+    }
+    // what a trigger wants to know about an item, `than`: 0 the same, 1 more, 2 at least, 3 less, 4 at most
+    struct Asks { int item = 0, than = 0, much = 0, yes = 0, no = 0; bool on = true; };
+    static Asks asks(GameObject* o) {
+        if (o->m_objectID == 1611 || o->m_objectID == 1811) {
             auto t = static_cast<CountTriggerGameObject*>(o);
-            std::vector<GameObject*> parts;
-            switchedOff(gl, t->m_targetGroupID, t->m_activateGroup, 0, parts);
-            if (parts.empty() || t->m_pickupCount < 1 || t->m_pickupCount > 250) continue;
-            sim::World::Gate gate{t->m_pickupCount};
-            for (auto orb : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (orb->m_objectType == GameObjectType::CustomRing) {
-                int const group = static_cast<EffectGameObject*>(orb)->m_targetGroupID;
-                if (group > 0) for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(group)))
-                    if (it->m_objectID == 1817 && static_cast<CountTriggerGameObject*>(it)->m_itemID == t->m_itemID && static_cast<CountTriggerGameObject*>(it)->m_pickupCount == 1) { gate.orbs++, parts.push_back(orb); break; }
-            }
-            if (!gate.orbs) continue;
-            w.gates.push_back(gate), items.push_back({t->m_itemID});
-            for (auto it : parts) gated[it] = static_cast<uint8_t>(w.gates.size());
+            return {t->m_itemID, o->m_objectID == 1811 ? std::array{0, 1, 3}[std::clamp(t->m_pickupTriggerMode, 0, 2)] : 0, t->m_pickupCount, t->m_targetGroupID, 0, t->m_activateGroup};
         }
+        if (o->m_objectID != 3620) return {};
+        auto t = static_cast<ItemTriggerGameObject*>(o);
+        if (t->m_item1Mode != 1 || t->m_item2Mode || t->m_mod1 != 1 || t->m_resultType3 > 4) return {};
+        return {t->m_itemID, t->m_resultType3, static_cast<int>(t->m_mod2), t->m_targetGroupID, t->m_centerGroupID};
     }
-    // or a single orb that does it, like the spike near the middle of GRIEF
-    void findSwitches(GJBaseGameLayer* gl) {
-        std::map<int, size_t> known; // group -> gate
-        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectType == GameObjectType::CustomRing && !gated.contains(o)) {
-            auto orb = static_cast<EffectGameObject*>(o);
-            if (auto it = known.find(orb->m_targetGroupID); it != known.end()) { // any of them will do
-                w.gates[it->second - 1].orbs++, items[it->second - 1].orbs.push_back(orb), gated[o] = static_cast<uint8_t>(it->second);
-                continue;
+    // the first gate for these, 0 = nothing new. what comes later has gates of its own behind it, see World::Gate::also
+    uint8_t gate(int need, int orbs, bool lane, Item const& item, std::vector<Change> const& parts) {
+        std::set<float> delays;
+        for (auto& it : parts) if (it.move ? !slid.contains(it.object) && moversOf(it.object) == 1 : !gated.contains(it.object)) delays.insert(it.delay);
+        uint8_t head = 0;
+        for (float const delay : delays) {
+            if (w.gates.size() >= sim::kGates) break;
+            sim::World::Gate one{need, orbs, false, lane};
+            Item counter = item;
+            auto const n = static_cast<uint8_t>(w.gates.size() + 1);
+            if (timers < sim::kTimers) one.delay = delay;
+            std::map<EffectGameObject*, uint8_t> moves;
+            bool any = false, gone = false;
+            for (auto& it : parts) if (it.delay == delay) {
+                if (!it.move) {
+                    if (!gated.try_emplace(it.object, n).second) continue;
+                    any = true;
+                    if (it.appears) comes.insert(it.object);
+                    if (lane && !std::exchange(gone, true)) counter = {0, {}, it.object, it.appears};
+                }
+                else if (timers < sim::kTimers && w.slides.size() < sim::kTimers && moversOf(it.object) == 1 && !slid.contains(it.object)) {
+                    auto& slide = moves[it.move];
+                    if (!slide) {
+                        auto t = it.move;
+                        w.slides.push_back({n, t->m_moveOffset.x, t->m_moveOffset.y, t->m_duration, static_cast<int>(t->m_easingType), t->m_easingRate}), slide = static_cast<uint8_t>(w.slides.size());
+                    }
+                    slid[it.object] = slide, any = true;
+                }
             }
-            std::vector<GameObject*> parts;
-            switchedOff(gl, orb->m_targetGroupID, orb->m_activateGroup, 0, parts);
-            std::erase_if(parts, [&](auto it) { return gated.contains(it); });
-            if (parts.empty() || w.gates.size() >= sim::kGates) continue;
-            w.gates.push_back({1, 1}), items.push_back({0, {orb}});
-            parts.push_back(o);
-            for (auto it : parts) gated[it] = static_cast<uint8_t>(w.gates.size());
-            known[orb->m_targetGroupID] = w.gates.size();
+            if (!any) continue;
+            if (one.delay > 0 || !moves.empty()) one.timer = static_cast<uint8_t>(++timers);
+            w.gates.push_back(one), items.push_back(counter);
+            if (head) behind(head, n);
+            else head = n;
+        }
+        return head;
+    }
+    void behind(uint8_t head, uint8_t n) { while (w.gates[head - 1].also) head = w.gates[head - 1].also; w.gates[head - 1].also = n; } // both count it
+    int moversOf(GameObject* o) const { // how many triggers move it
+        int n = 0;
+        for (int i = 0; i < o->m_groupCount; i++) if (auto const it = movers.find((*o->m_groups)[i]); it != movers.end()) n += it->second;
+        return n;
+    }
+    // triggers that do something once there is enough of an item (or little enough): from toggle orbs, coins, keys or touched triggers
+    void findGates(GJBaseGameLayer* gl) {
+        std::map<int, std::vector<std::pair<GameObject*, int>>> from; // item -> what gives it, how much
+        std::map<int, std::vector<std::pair<float, ItemTriggerGameObject*>>> begins; // what everybody passes
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) {
+            if (auto const [item, n] = counts(gl, o); n) from[item].emplace_back(o, n), gated[o] = 0;
+            if (o->m_objectID == 3619) if (auto t = static_cast<ItemTriggerGameObject*>(o); passed(t) && t->m_targetItemMode == 1 && !t->m_item1Mode && !t->m_item2Mode && t->m_resultType1 < 3) begins[t->m_targetGroupID].emplace_back(o->getPositionX(), t);
+        }
+        std::map<int, uint8_t> last; // item -> gate
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (auto const ask = asks(o); ask.item && from.contains(ask.item)) {
+            auto& list = from[ask.item];
+            bool const less = list[0].second < 0; // counts down
+            if (std::any_of(list.begin(), list.end(), [&](auto& it) { return (it.second < 0) != less; })) continue; // shortcut: up and down at once, until a level does that
+            int start = 0; // how much there is without them
+            auto& first = begins[ask.item];
+            std::sort(first.begin(), first.end());
+            for (auto [x, t] : first) if (x < o->getPositionX() || !passed(static_cast<EffectGameObject*>(o))) start = (t->m_resultType1 ? start : 0) + static_cast<int>(t->m_resultType1 == 2 ? -t->m_mod1 : t->m_mod1);
+            if (ask.than && (less ? ask.than < 3 : ask.than > 2)) continue; // true until then
+            int const need = (less ? start - ask.much : ask.much - start) + (ask.than == 1 || ask.than == 3);
+            if (need < 1 || need > 250) continue;
+            Item item{ask.item};
+            if (start || less) item.of = list;
+            size_t const before = w.gates.size();
+            auto const n = gate(need, static_cast<int>(list.size()), false, item, changes(gl, ask.yes, ask.on));
+            if (!n) continue;
+            if (o->m_objectID != 1611 && passed(static_cast<EffectGameObject*>(o))) for (size_t k = before; k < w.gates.size(); k++) w.gates[k].by = o->getPositionX();
+            if (auto const same = last[ask.item]) behind(same, n);
+            else for (auto [it, much] : list) gated[it] = n, last[ask.item] = n;
+        }
+        for (auto& [item, list] : from) for (auto [it, much] : list) if (gated[it]) worth[it] = std::abs(much);
+            else gated.erase(it); // nothing asks for those
+    }
+    // or a single one that does it, like the spike near the middle of GRIEF. any of those with the same group will do
+    void findSwitches(GJBaseGameLayer* gl) {
+        std::map<std::pair<int, bool>, uint8_t> known; // group -> gate
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectType == GameObjectType::CustomRing || o->m_objectType == GameObjectType::Collectible) {
+            auto orb = static_cast<EffectGameObject*>(o);
+            if (gated.contains(o) || (o->m_objectType == GameObjectType::Collectible && !orb->m_collectibleIsToggleTrigger)) continue;
+            auto& n = known[{orb->m_targetGroupID, orb->m_activateGroup}];
+            if (n) for (int k = n; k; k = w.gates[k - 1].also) w.gates[k - 1].orbs++, items[k - 1].orbs.push_back(orb);
+            else n = gate(1, 1, false, {0, {orb}}, changes(gl, orb->m_targetGroupID, orb->m_activateGroup));
+            if (n) gated[o] = n, worth[o] = 1;
         }
     }
     // or a trigger that has to be touched. In levels for two each one opens the lane of the other one with it
     void findLanes(GJBaseGameLayer* gl) {
-        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (o->m_objectID == 1049 && w.gates.size() < sim::kGates) {
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if ((o->m_objectID == 1049 || o->m_objectID == 1268 || o->m_objectID == 901) && !gated.contains(o)) {
             auto t = static_cast<EffectGameObject*>(o);
-            std::vector<GameObject*> parts;
-            if (t->m_isTouchTriggered && !gated.contains(o)) switchedOff(gl, t->m_targetGroupID, t->m_activateGroup, 0, parts, true);
-            std::erase_if(parts, [&](auto it) { return gated.contains(it); });
-            if (parts.empty()) continue;
-            w.gates.push_back({1, 1, false, true}), items.push_back({0, {}, parts[0]});
-            parts.push_back(o);
-            for (auto it : parts) gated[it] = static_cast<uint8_t>(w.gates.size());
+            if (!t->m_isTouchTriggered) continue;
+            std::vector<Change> parts;
+            if (o->m_objectID != 901) parts = changes(gl, t->m_targetGroupID, o->m_objectID == 1268 || t->m_activateGroup);
+            else if (!(t->m_lockToPlayerX || t->m_lockToPlayerY || t->m_lockToCameraX || t->m_lockToCameraY || t->m_useMoveTarget)) for (auto it : geode::cocos::CCArrayExt<GameObject*>(gl->getGroup(t->m_targetGroupID))) if (touchable(it)) parts.push_back({it, false, 0, t});
+            if (o->m_objectID == 1268) for (auto& it : parts) it.delay += std::max(0.f, static_cast<SpawnTriggerGameObject*>(o)->m_spawnDelay);
+            if (auto const n = gate(1, 1, true, {0, {t}}, parts)) gated[o] = n, worth[o] = 1;
         }
+    }
+    bool opens(GameObject* o) const { return gated.contains(o) || slid.contains(o); } // the sim knows what takes it away
+    static bool movesThings(GameObject* o) {
+        static std::set<int> const still = {29, 30, 104, 105, 221, 717, 718, 743, 744, 899, 1006, 1007, 1049, 1268, 1520, 1611, 1612, 1613, 1616, 1811, 1817};
+        return o->m_isTrigger && !still.contains(o->m_objectID) && geode::cast::typeinfo_cast<EffectGameObject*>(o);
     }
     // see World::ends
     void findOnce(GJBaseGameLayer* gl) {
-        static std::set<int> const still = {29, 30, 104, 105, 221, 717, 718, 743, 744, 899, 1006, 1007, 1049, 1268, 1520, 1612, 1613, 1616}; // triggers that move nothing
         std::set<int> moved;
         std::vector<std::pair<float, int>> once;
-        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (auto e = geode::cast::typeinfo_cast<EffectGameObject*>(o); e && o->m_isTrigger && !still.contains(o->m_objectID)) moved.insert(e->m_targetGroupID);
+        for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) if (movesThings(o)) moved.insert(static_cast<EffectGameObject*>(o)->m_targetGroupID);
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) {
             auto const type = o->m_objectType;
             if (type != GameObjectType::YellowJumpPad && type != GameObjectType::PinkJumpPad && type != GameObjectType::GravityPad && type != GameObjectType::RedJumpPad && type != GameObjectType::InverseGravityPortal && type != GameObjectType::NormalGravityPortal) continue;
@@ -282,11 +404,15 @@ public:
         ranks.assign(known.size(), 0);
         for (auto [end, id] : once) w.ends.push_back(end), ranks[id] = static_cast<uint32_t>(w.ends.size());
     }
-    struct Item { int id = 0; std::vector<EffectGameObject*> orbs; GameObject* gone = nullptr; }; // counted by the game, or how many of these were used, or if that one is gone
     int counted(Item const& item) const {
-        if (item.gone) return item.gone->m_isGroupDisabled;
+        if (item.gone) return item.gone->m_isGroupDisabled != item.comes;
+        if (!item.of.empty()) {
+            int n = 0;
+            for (auto [o, much] : item.of) if (auto e = static_cast<EnhancedGameObject*>(o); e->m_activatedByPlayer1 || e->m_activatedByPlayer2 || (o->m_objectType == GameObjectType::Collectible && o->m_isDisabled)) n += std::abs(much);
+            return std::min(n, 255);
+        }
         if (item.orbs.empty()) return std::clamp(layer->m_effectManager->countForItem(item.id), 0, 255);
-        return static_cast<int>(std::count_if(item.orbs.begin(), item.orbs.end(), [](auto o) { return o->m_activatedByPlayer1 || o->m_activatedByPlayer2; }));
+        return static_cast<int>(std::count_if(item.orbs.begin(), item.orbs.end(), [](auto o) { return o->m_activatedByPlayer1 || o->m_activatedByPlayer2 || (o->m_objectType == GameObjectType::Collectible && o->m_isDisabled); }));
     }
 
     void finish(bool completed) {
@@ -313,6 +439,7 @@ public:
                 for (int i = 0; i < n; i++) take((*list)[i], x, c, static_cast<int>(r));
             }
         for (auto o : extended) take(o, x, o->m_outerSectionIndex, o->m_middleSectionIndex);
+        for (auto [o, n] : slid) if (known[o->m_uniqueID].away) take(o, x, o->m_outerSectionIndex, o->m_middleSectionIndex, true);
         // what was there one tick ago
         auto const& frames = who == 2 ? w.places : who ? w.second : w.frames;
         auto const old = who == 2 ? w.columns ? &frames[w.placeAt(w.ticks() - 1, x) - 1] : nullptr : frames.empty() ? nullptr : &frames.back();
@@ -340,7 +467,10 @@ public:
         if (auto o = gs.m_lastActivatedPortal1) s.portalY[0] = o->m_startPosition.y;
         if (auto o = gs.m_lastActivatedPortal2) s.portalY[1] = o->m_startPosition.y, s.secondPortal = true;
         for (int i = 0; i < 1 + s.dual; i++) player(s.p[i], i ? layer->m_player2 : layer->m_player1, inside);
-        for (size_t i = 0; i < items.size(); i++) s.clicks[0][i] = static_cast<uint8_t>(counted(items[i]));
+        for (size_t i = 0; i < items.size(); i++) {
+            s.clicks[0][i] = static_cast<uint8_t>(counted(items[i]));
+            if (int const t = w.gates[i].timer; t && s.clicks[0][i] >= w.gates[i].need) s.since[t - 1] = opened[t - 1] ? opened[t - 1] : static_cast<float>(s.time + 1. / g.tps); // or right now
+        }
         s.lastMode = s.p[0].flies() ? sim::Ship : s.p[0].mode == sim::Ball || s.p[0].mode == sim::Spider ? s.p[0].mode : sim::Cube;
         // what they already used
         for (int i = 0; i < 1 + (w.two && s.dual && std::abs(s.p[1].x - s.p[0].x) > 20); i++) been(s, s.p[i].x);
@@ -355,14 +485,15 @@ public:
             for (size_t r = 0; r < all[c]->size(); r++) if (auto list = (*all[c])[r])
                 for (int i = 0, n = (*layer->m_nonEffectObjectsSizes[c])[r]; i < n; i++) {
                     auto o = (*list)[i];
-                    if (!touchable(o) || o->m_objectType == GameObjectType::Solid || o->m_objectType == GameObjectType::Hazard || o->m_objectType == GameObjectType::Slope || o->m_objectType == GameObjectType::AnimatedHazard) continue;
+                    bool const taken = worth.contains(o) && o->m_objectType != GameObjectType::CustomRing; // counts once for both players
+                    if (!(touchable(o) || taken) || o->m_objectType == GameObjectType::Solid || o->m_objectType == GameObjectType::Hazard || o->m_objectType == GameObjectType::Slope || o->m_objectType == GameObjectType::AnimatedHazard) continue;
                     auto e = geode::cast::typeinfo_cast<EnhancedGameObject*>(o);
                     if (!e) continue;
                     auto const& b = o->getObjectRect();
                     if (up ? b.getMaxY() < x - 20 || b.getMinY() > x + 40 : b.getMaxX() < x - 20 || b.getMinX() > x + 40) continue;
-                    for (int k = 0; k < 2; k++) if (k ? e->m_activatedByPlayer2 : e->m_activatedByPlayer1) {
+                    for (int k = 0; k < 2; k++) if ((k ? e->m_activatedByPlayer2 : e->m_activatedByPlayer1) || (taken && !k && o->m_isDisabled)) {
                         if (auto const rank = ranks[o->m_uniqueID]) { s.been[k].move(w.ends, up ? s.p[k].y : s.p[k].x), s.been[k].set(rank - 1); continue; }
-                        s.used[s.usedAt] = o->m_uniqueID | (k && o->m_objectType != GameObjectType::Modifier ? 1u << 30 : 0);
+                        s.used[s.usedAt] = o->m_uniqueID | (k && !taken && o->m_objectType != GameObjectType::Modifier ? 1u << 30 : 0);
                         s.usedTo[s.usedAt] = up ? b.getMaxY() : b.getMaxX();
                         s.usedAt = static_cast<uint8_t>((s.usedAt + 1) % s.used.size());
                         // multi activate ones only work again after you left them
@@ -376,12 +507,18 @@ public:
 private:
     static constexpr float kSide = 75;
     float side = kSide; // how far to look right now
-    struct Known { uint32_t at = 0; int tick = 0; bool fixed = false, chases = false; int8_t withX = 0, withY = 0; /* for how many ticks (up to 3) it has moved like the first player */ float wide = 1, tall = 1; /* scale */ };
+    struct Known { uint32_t at = 0; int tick = 0; bool fixed = false, chases = false, away = false /* not where it rests, see World::slides */; int8_t withX = 0, withY = 0; /* for how many ticks (up to 3) it has moved like the first player */ float wide = 1, tall = 1; /* scale */ };
     std::vector<Known> known;
     std::vector<uint32_t> ranks; // of World::ends, by unique id
     std::vector<GameObject*> extended, followers;
     std::map<GameObject*, float> chasers; // triggers that send stuff to player ones height, and how fast
     std::map<GameObject*, uint8_t> gated; // parts of World::gates
+    std::map<GameObject*, int> worth;     // those that open them, and how much they count
+    std::map<GameObject*, uint8_t> slid;  // parts of World::slides
+    std::map<int, int> movers;            // by group, how many triggers move it
+    int timers = 0;
+    std::array<float, sim::kTimers> opened{}; // see State::since
+    std::set<GameObject*> comes, off;     // those that appear, and which of them were really away
     std::map<GameObject*, std::set<float>> ends; // at which x triggers take them away
     std::vector<Item> items;              // what opens them
     float chase = 1;
@@ -412,14 +549,23 @@ private:
         if (sideways()) std::swap(c, r);
         bool const avoid = avoids(o);
         auto const gate = gated.empty() ? gated.end() : gated.find(o);
-        bool const lane = gate != gated.end() && w.gates[gate->second - 1].lane, trigger = lane && o->m_objectID == 1049;
+        auto const gives = worth.empty() ? worth.end() : worth.find(o);
+        bool const lane = gate != gated.end() && w.gates[gate->second - 1].lane, trigger = gives != worth.end() && o->m_objectType != GameObjectType::CustomRing;
         if (!(touchable(o) || avoid || trigger) || o == layer->m_anticheatSpike) return 0;
         auto& k = known[o->m_uniqueID];
         int const tick = static_cast<int>(w.frames.size()) + 1;
         if ((!k.fixed || !k.at) && !(k.at && k.tick == tick)) {
-            bool const open = gate != gated.end() && (lane || o->m_objectType == GameObjectType::Hazard) && counted(items[gate->second - 1]) >= w.gates[gate->second - 1].need; // another way may not have opened it
+            bool const appears = gate != gated.end() && gives == worth.end() && (off.contains(o) || comes.contains(o));
+            bool const open = appears ? off.contains(o) : gate != gated.end() && gives == worth.end() && (lane || o->m_objectType == GameObjectType::Hazard || o->m_objectType == GameObjectType::Solid) && counted(items[gate->second - 1]) >= w.gates[gate->second - 1].need; // another way may not have opened it
             if ((o->m_isGroupDisabled && !open) || (o->m_isDisabled && !trigger)) { k.tick = k.withX = k.withY = 0; return 0; }
-            auto const real = at(o->getRealPosition());
+            auto real = at(o->getRealPosition());
+            cocos2d::CCPoint rest;
+            auto const slide = slid.empty() ? slid.end() : slid.find(o);
+            if (slide != slid.end()) {
+                auto const there = at(o->m_startPosition);
+                rest = there - real, real = there;
+                if ((k.away = std::abs(rest.x) + std::abs(rest.y) > .01f)) c = static_cast<int>(real.x / (sideways() ? w.sectionY : w.sectionX)), r = static_cast<int>(real.y / (sideways() ? w.sectionX : w.sectionY));
+            }
             float const angle = sideways() ? -90 - o->getRotation() : o->getRotation();
             sim::Object* old = k.at ? &w.objects[k.at] : nullptr;
             float lastX = real.x, lastY = real.y, lastAngle = angle;
@@ -439,8 +585,8 @@ private:
                 k.withY = goes && k.chases ? 3 : 0;
                 if (k.withY) chase = it->second;
             }
-            uint32_t follows = (k.withX == 3 ? sim::FollowsX : 0) | (k.withY == 3 ? sim::FollowsY : 0);
-            for (int i = 0; i < 1 + layer->m_gameState.m_isDualMode; i++) if (std::abs(real.x - before[i]) + std::abs(real.y - beforeY[i]) < .01f && o->m_groupCount) { // it sits on one
+            uint32_t follows = slide != slid.end() ? static_cast<uint32_t>(sim::Slides) : (k.withX == 3 ? sim::FollowsX : 0) | (k.withY == 3 ? sim::FollowsY : 0);
+            if (slide == slid.end()) for (int i = 0; i < 1 + layer->m_gameState.m_isDualMode; i++) if (std::abs(real.x - before[i]) + std::abs(real.y - beforeY[i]) < .01f && o->m_groupCount) { // it sits on one
                 follows = sim::FollowsX | sim::FollowsY | (i ? sim::FollowsSecond : 0);
                 if (std::find(followers.begin(), followers.end(), o) == followers.end()) followers.push_back(o);
                 break;
@@ -448,13 +594,20 @@ private:
             k.tick = tick;
             k.fixed = !o->m_groupCount;
             bool const resized = (std::exchange(k.wide, o->m_scaleX) != o->m_scaleX) | (std::exchange(k.tall, o->m_scaleY) != o->m_scaleY); // a scale trigger
-            if (!old || resized || old->x != real.x || old->y != real.y || old->lastX != lastX || old->lastY != lastY || old->lastAngle != lastAngle || old->angle != angle || old->col != c || old->row != r || (old->flags & (sim::FollowsX | sim::FollowsY | sim::FollowsSecond)) != follows || (old->is(sim::Ends) && w.more[old->more].toX < before[0] /* its back */)) {
+            if (!old || resized || old->x != real.x || old->y != real.y || old->lastX != lastX || old->lastY != lastY || old->lastAngle != lastAngle || old->angle != angle || old->col != c || old->row != r || (old->flags & (sim::FollowsX | sim::FollowsY | sim::FollowsSecond | sim::Slides)) != follows || (appears && off.contains(o)) != old->is(sim::Appears) || (old->is(sim::Ends) && w.more[old->more].toX < before[0] /* its back */)) {
                 auto s = capture(o, real);
                 if (avoid) s.type = sim::Hazard, s.radius = 0;
                 if (gate != gated.end()) s.gate = gate->second;
+                if (gives != worth.end()) s.special = static_cast<int16_t>(gives->second);
+                if (appears && off.contains(o)) s.flags |= sim::Appears;
                 if (trigger) s.type = sim::Switch;
                 s.flags |= follows;
-                if (w.sub > 1) lastX = s.x - (s.x - lastX) / w.sub, lastY = s.y - (s.y - lastY) / w.sub, lastAngle = s.angle - (s.angle - lastAngle) / w.sub;
+                if (slide != slid.end()) {
+                    s.slide = slide->second;
+                    s.box.x0 += rest.x, s.box.x1 += rest.x, s.box.y0 += rest.y, s.box.y1 += rest.y;
+                    if (s.is(sim::Turned)) w.boxes[s.turned].move(rest.x, rest.y);
+                }
+                if (int const n = w.per(); n > 1) lastX = s.x - (s.x - lastX) / n, lastY = s.y - (s.y - lastY) / n, lastAngle = s.angle - (s.angle - lastAngle) / n;
                 s.lastX = lastX, s.lastY = lastY, s.lastAngle = lastAngle, s.col = static_cast<int16_t>(c), s.row = static_cast<int16_t>(r);
                 k.at = static_cast<uint32_t>(w.objects.size());
                 w.objects.push_back(s);
@@ -462,9 +615,9 @@ private:
         }
         return k.at;
     }
-    void take(GameObject* o, float x, int c, int r) {
+    void take(GameObject* o, float x, int c, int r, bool slides = false) {
         uint32_t const i = update(o, c, r);
-        if (!i) return;
+        if (!i || (known[o->m_uniqueID].away && !slides)) return;
         auto& s = w.objects[i];
         float const wide = s.type == sim::Slope ? (s.box.x1 - s.box.x0) * .5f : 0;
         if (std::max(s.box.x1 + wide, s.x + s.radius) < x - side || std::min(s.box.x0 - wide, s.x - s.radius) > x + side) return;

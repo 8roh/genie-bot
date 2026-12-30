@@ -12,6 +12,10 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/web.hpp>
+#include <commctrl.h>
+#include <shellapi.h>
+#pragma comment(lib, "comctl32")
+#pragma comment(lib, "shell32")
 
 using namespace geode::prelude;
 
@@ -38,6 +42,8 @@ static void loadSettings() {
     g.speed = std::clamp(g.speed, .05f, 10.f);
 }
 
+static void applyTheme();
+
 static void readModSettings() {
     auto mod = Mod::get();
     g.autoLabel = mod->getSettingValue<bool>("auto-label");
@@ -54,6 +60,7 @@ static void readModSettings() {
     g.autoShorten = mod->getSettingValue<bool>("auto-shorten");
     g.autoAnyRoute = mod->getSettingValue<bool>("auto-any-route");
     g.autoMemory = static_cast<int>(mod->getSettingValue<int64_t>("auto-memory"));
+    applyTheme();
 }
 
 static void applyAudio() {
@@ -84,9 +91,27 @@ static void applyVsync() {
 
 // == look
 
-// colors from the logo
-static constexpr ccColor3B kBack{30, 18, 74}, kPanel{20, 12, 50}, kCard{42, 28, 96}, kLine{78, 56, 156}, kButton{92, 70, 184}, kOff{66, 54, 110},
-    kPink{255, 143, 190}, kActive{232, 78, 150}, kYellow{255, 208, 80}, kGreen{110, 230, 150}, kText{196, 186, 232}, kWhite{255, 255, 255};
+static constexpr ccColor3B kGreen{110, 230, 150}, kWhite{255, 255, 255};
+// all the others come from the three that can be changed on the "Settings" page
+static ccColor3B kBack, kPanel, kCard, kLine, kButton, kOff, kPink, kActive, kYellow, kText;
+
+struct Theme { char const* name; ccColor3B back, button, accent; };
+static constexpr Theme kThemes[] = {{"New Year", {16, 18, 58}, {62, 74, 160}, {226, 150, 30}}, {"Genie", {30, 18, 74}, {92, 70, 184}, {232, 78, 150}}, {"Ocean", {8, 34, 58}, {30, 104, 156}, {24, 176, 176}},
+                                    {"Forest", {14, 40, 32}, {44, 112, 82}, {120, 176, 50}}, {"Cherry", {54, 14, 30}, {146, 48, 78}, {236, 70, 84}}, {"Midnight", {18, 18, 22}, {66, 66, 80}, {96, 120, 236}}};
+
+static ccColor3B mixed(ccColor3B a, ccColor3B b, float part) {
+    auto const m = [part](int x, int y) { return static_cast<GLubyte>(x + (y - x) * part); };
+    return {m(a.r, b.r), m(a.g, b.g), m(a.b, b.b)};
+}
+static void applyTheme() {
+    auto const mod = Mod::get();
+    kBack = mod->getSettingValue<ccColor3B>("menu-back"), kButton = mod->getSettingValue<ccColor3B>("menu-button"), kActive = mod->getSettingValue<ccColor3B>("menu-accent");
+    kPanel = mixed(kBack, {0, 0, 0}, .34f), kCard = mixed(kBack, kButton, .24f), kLine = mixed(kBack, kButton, .78f), kOff = mixed(kButton, {60, 60, 60}, .45f);
+    // text has to be readable on every background
+    bool const bright = kBack.r * 3 + kBack.g * 6 + kBack.b > 1500;
+    kText = bright ? mixed(kBack, {0, 0, 0}, .75f) : mixed(kBack, kWhite, .76f);
+    kPink = mixed(kActive, bright ? ccColor3B{0, 0, 0} : kWhite, .45f), kYellow = bright ? ccColor3B{120, 70, 0} : ccColor3B{255, 208, 80};
+}
 
 static NineSlice* box(CCSize size, ccColor3B color, GLubyte opacity = 255, float corner = .35f) {
     auto b = NineSlice::create("square02b_001.png");
@@ -252,12 +277,14 @@ class Menu : public Popup {
     std::vector<std::function<void()>> m_live; // refresh texts every frame
     bool m_dirty = true;                // rebuild the tab, but not from inside of its own buttons (crash)
     bool m_sort = false, m_cursor = false;
+    float m_nextRocket = .3f;
     int m_built = -1;                   // the tab on screen
     std::array<bool, 4> m_shape{};
 
     ~Menu() override { s_menu = nullptr; }
 
     bool init() {
+        applyTheme(); // the settings may have changed just now
         CCSize const size{460, 290};
         if (!Popup::init(size, "square02b_001.png")) return false;
         s_menu = this;
@@ -266,13 +293,14 @@ class Menu : public Popup {
         m_mainLayer->setScale(std::min({1.f, (win.width - 16) / size.width, (win.height - 16) / size.height}));
         m_bgSprite->setScaleMultiplier(.6f);
         m_bgSprite->setColor(kBack);
+        m_bgSprite->setID("back"_spr);
         int const behind = m_bgSprite->getZOrder() - 1;
         for (auto [grow, color, opacity] : {std::tuple{22.f, kActive, 22}, {14.f, kActive, 40}, {4.f, kPink, 255}}) { // glow and border
             auto border = box({size.width + grow, size.height + grow}, color, static_cast<GLubyte>(opacity), .6f + grow / 60);
             m_mainLayer->addChildAtPosition(border, Anchor::Center, {0, 0}, false);
             border->setZOrder(behind);
         }
-        auto light = CCLayerGradient::create({120, 70, 220, 130}, {120, 70, 220, 0}); // falls from the top
+        auto light = CCLayerGradient::create({kButton.r, kButton.g, kButton.b, 130}, {kButton.r, kButton.g, kButton.b, 0}); // falls from the top
         light->setContentSize({size.width - 4, 150});
         light->ignoreAnchorPointForPosition(false);
         light->setAnchorPoint({.5f, 1});
@@ -289,15 +317,23 @@ class Menu : public Popup {
         auto title = CCLabelBMFont::create("Genie", "bigFont.fnt");
         title->setScale(.66f);
         title->setAnchorPoint({0, .5f});
-        title->setPosition({60, 266});
+        bool const party = kBack == kThemes[0].back; // the New Year one
+        title->setPosition({60, party ? 270.f : 266.f});
         m_mainLayer->addChild(title);
-        auto version = CCLabelBMFont::create(Mod::get()->getVersion().toVString().c_str(), "chatFont.fnt");
+        if (party) {
+            auto wish = CCLabelBMFont::create("Happy New Year!", "goldFont.fnt");
+            wish->setScale(.32f);
+            wish->setAnchorPoint({0, .5f});
+            wish->setPosition({61, 253});
+            m_mainLayer->addChild(wish);
+        }
+        auto version = CCLabelBMFont::create(kVersionName, "chatFont.fnt");
         version->setID("version");
         version->setScale(.55f);
         version->setColor(kPink);
         float const chip = version->getScaledContentWidth() + 12;
         auto versionBack = box({chip, 14}, kPanel, 200, .3f);
-        versionBack->setPosition({68 + title->getScaledContentWidth() + chip / 2, 265});
+        versionBack->setPosition({68 + title->getScaledContentWidth() + chip / 2, title->getPositionY() - 1});
         version->setPosition(versionBack->getPosition() + CCPoint{0, .5f});
         m_mainLayer->addChild(versionBack);
         m_mainLayer->addChild(version);
@@ -341,7 +377,7 @@ class Menu : public Popup {
     // if you type a different tick it might have to move in the list
     void tidy() { if (std::exchange(m_sort, false)) g.macro.sort(); }
 
-    void update(float) override {
+    void update(float dt) override {
         if (openTab >= 0 && openTab != s_tab) { s_tab = openTab; m_dirty = true; }
         std::array<bool, 4> const shape{g.mode == Mode::Auto, autoStats.trimming, rendering(), runningCbf() != nullptr};
         if (m_dirty || shape != m_shape) {
@@ -350,6 +386,12 @@ class Menu : public Popup {
             build();
         }
         for (auto& f : m_live) f();
+        watch(dt);
+        if (m_nextRocket -= dt; m_nextRocket <= 0) {
+            m_nextRocket = .5f + CCRANDOM_0_1() * .7f;
+            if (Mod::get()->getSettingValue<bool>("fireworks")) rocket();
+        }
+        weather(std::min(dt, .1f));
 
         auto [name, color] = rendering() ? std::pair{std::string("Rendering"), kPink}
             : g.mode == Mode::Record ? std::pair{std::string("Recording"), ccColor3B{255, 90, 90}}
@@ -359,6 +401,67 @@ class Menu : public Popup {
         m_state->setString(name.c_str());
         m_state->limitLabelWidth(86, .34f, .1f);
         m_dot->setColor(color);
+    }
+
+    // snow and rain, also in front of the menu but faint there, so everything stays readable
+    void weather(float dt) {
+        auto const win = CCDirector::get()->getWinSize();
+        auto const part = [] { return CCRANDOM_0_1(); };
+        auto drops = [&](char const* key, float& due, float each, float lasts, auto const& make) {
+            if (!Mod::get()->getSettingValue<bool>(key)) return void(due = -1);
+            bool const start = due < 0; // there are some already when it begins
+            int n = start ? static_cast<int>(lasts / each) : 0;
+            for (due = std::max(due, 0.f) + dt; due >= each; due -= each) n++;
+            for (int i = 0; i < std::min(n, 150); i++) make(start);
+        };
+        auto fall = [&](CCSprite* it, bool start, float seconds, float sideways, bool front) {
+            float const from = start ? part() : 1; // of the way down
+            it->setPosition({part() * (win.width + std::abs(sideways)) - std::max(0.f, sideways), from * (win.height + 20) - 10});
+            addChild(it, front ? 100 : -1);
+            it->runAction(CCSequence::create(CCMoveBy::create(seconds * from, {sideways * from, -(win.height + 20) * from}), CCRemoveSelf::create(), nullptr));
+        };
+        drops("snow", m_snow, .045f, 7, [&](bool start) {
+            auto flake = CCSprite::create("smallDot.png");
+            if (!flake) return;
+            bool const front = part() < .35f;
+            flake->setScale((2.2f + 3.3f * part()) / flake->getContentHeight());
+            flake->setOpacity(front ? 125 : 240);
+            fall(flake, start, 5 + 4 * part(), 30 * part() - 15, front);
+            float const sway = 6 + 8 * part(), time = 1 + part();
+            flake->runAction(CCRepeatForever::create(CCSequence::create(CCEaseSineInOut::create(CCMoveBy::create(time, {sway, 0})), CCEaseSineInOut::create(CCMoveBy::create(time, {-sway, 0})), nullptr)));
+        });
+        drops("rain", m_rain, .02f, .9f, [&](bool start) {
+            auto drop = CCSprite::create("square.png");
+            if (!drop) return;
+            bool const front = part() < .35f;
+            drop->setScaleX(.8f / drop->getContentWidth());
+            drop->setScaleY((9 + 8 * part()) / drop->getContentHeight());
+            drop->setRotation(8);
+            drop->setColor({150, 195, 255});
+            drop->setOpacity(front ? 75 : 190);
+            fall(drop, start, .7f + .4f * part(), -45, front);
+        });
+    }
+
+    // one goes off beside the menu
+    void rocket() {
+        auto const win = CCDirector::get()->getWinSize();
+        static constexpr ccColor3B colors[] = {{255, 208, 80}, {255, 120, 150}, {120, 200, 255}, {150, 255, 170}, {230, 160, 255}, {255, 255, 255}};
+        auto const color = colors[rand() % std::size(colors)];
+        CCPoint const at{win.width * (rand() % 2 ? .02f + .13f * CCRANDOM_0_1() : .98f - .13f * CCRANDOM_0_1()), win.height * (.35f + .6f * CCRANDOM_0_1())};
+        for (int i = 0; i < 22; i++) {
+            auto spark = CCSprite::create("square.png");
+            if (!spark) return;
+            float const angle = i * 6.2832f / 22, reach = (i % 2 ? 46.f : 30.f) * (.85f + .3f * CCRANDOM_0_1());
+            spark->setScale(3 / spark->getContentHeight());
+            spark->setRotation(45);
+            spark->setColor(i % 3 ? color : kWhite);
+            spark->setBlendFunc({GL_SRC_ALPHA, GL_ONE});
+            spark->setPosition(at);
+            addChild(spark, -1);
+            spark->runAction(CCEaseExponentialOut::create(CCMoveBy::create(1.3f, {std::cos(angle) * reach, std::sin(angle) * reach - 12})));
+            spark->runAction(CCSequence::create(CCDelayTime::create(.45f), CCFadeOut::create(.85f), CCRemoveSelf::create(), nullptr));
+        }
     }
 
     // == parts
@@ -481,6 +584,7 @@ class Menu : public Popup {
         sprite->setScale(.3f);
         sprite->setFlipX(left);
         sprite->setColor(kPink);
+        sprite->setID(left ? "back" : "next");
         add(sprite, x, std::move(f));
     }
     void choice(char const* name, std::vector<std::string> const& options, int at, std::function<void(int)> f) {
@@ -494,17 +598,18 @@ class Menu : public Popup {
         auto label = text(options[at], (92 + kWidth - 10) / 2, kYellow);
         label->setAnchorPoint({.5f, .5f});
     }
-    void color(char const* name, float x, char const* key) {
+    void color(char const* name, float x, char const* key, void (*then)() = [] { if (s_menu) s_menu->m_dirty = true; }) {
         auto const now = Mod::get()->getSettingValue<ccColor3B>(key);
         text(name, x)->limitLabelWidth(kColumn - 40, .64f, .1f);
         auto swatch = CCNode::create();
         swatch->setContentSize({30, 15});
         for (auto [size, c] : {std::pair{CCSize{30, 15}, kWhite}, {CCSize{27, 12}, now}}) swatch->addChildAtPosition(box(size, c, 255, .25f), Anchor::Center, {0, 0}, false);
-        add(swatch, x + kColumn - 15, [this, key, now] {
+        swatch->setID(key);
+        add(swatch, x + kColumn - 15, [key, now, then] {
             auto popup = ColorPickPopup::create(now);
-            popup->setCallback([key](ccColor4B const& c) {
+            popup->setCallback([key, then](ccColor4B const& c) {
                 Mod::get()->setSettingValue<ccColor3B>(key, {c.r, c.g, c.b});
-                if (s_menu) s_menu->m_dirty = true;
+                then();
             });
             popup->show();
         });
@@ -547,16 +652,16 @@ class Menu : public Popup {
         }
 
         static constexpr std::pair<char const*, char const*> tabs[] = {{"Bot", "gj_robotBtn_on_001.png"}, {"Pathfinder", nullptr}, {"Physics", "GJ_timeIcon_001.png"},
-            {"Render", "GJ_adVideoBtn_001.png"}, {"Hacks", "GJ_hammerIcon_001.png"}, {"Editor", "GJ_sortIcon_001.png"}};
+            {"Render", "GJ_adVideoBtn_001.png"}, {"Hacks", "GJ_hammerIcon_001.png"}, {"Editor", "GJ_sortIcon_001.png"}, {"Settings", "GJ_optionsBtn_001.png"}};
         m_tabs->removeAllChildren();
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < static_cast<int>(std::size(tabs)); i++) {
             bool const on = i == s_tab;
             auto node = CCNode::create();
-            node->setContentSize({88, 32});
+            node->setContentSize({88, 28});
             if (on) {
-                node->addChildAtPosition(box({88, 32}, shade(kActive, .55f), 255, .3f), Anchor::Center, {0, -2}, false);
-                node->addChildAtPosition(box({88, 32}, kActive, 255, .3f), Anchor::Center, {0, 0}, false);
-                node->addChildAtPosition(box({84, 14}, kWhite, 32, .2f), Anchor::Center, {0, 7}, false);
+                node->addChildAtPosition(box({88, 28}, shade(kActive, .55f), 255, .3f), Anchor::Center, {0, -2}, false);
+                node->addChildAtPosition(box({88, 28}, kActive, 255, .3f), Anchor::Center, {0, 0}, false);
+                node->addChildAtPosition(box({84, 12}, kWhite, 32, .2f), Anchor::Center, {0, 6}, false);
             }
             node->addChildAtPosition(tabs[i].second ? icon(tabs[i].second, tabs[i].second[3] == 'a' ? 14 : 18) : fitted(createModLogo(Mod::get()), 20), Anchor::Left, {16, 0}, false);
             auto label = CCLabelBMFont::create(tabs[i].first, "bigFont.fnt");
@@ -566,7 +671,7 @@ class Menu : public Popup {
             node->addChildAtPosition(label, Anchor::Left, {30, 1}, false);
             auto item = CCMenuItemExt::createSpriteExtra(node, [this, i](auto) { s_tab = i; m_dirty = true; });
             item->m_scaleMultiplier = 1.08f;
-            item->setPosition({58, 215 - i * 36.5f});
+            item->setPosition({58, 219 - i * 31.4f});
             m_tabs->addChild(item);
         }
 
@@ -588,8 +693,14 @@ class Menu : public Popup {
             case 3: renderTab(); break;
             case 4: hacksTab(); break;
             case 5: editorTab(); break;
+            case 6: menuTab(); break;
         }
     }
+
+    std::vector<std::filesystem::path> m_files; // see watch()
+    float m_nextLook = 0, m_snow = -1, m_rain = -1;
+    bool m_looked = false;
+    static inline std::filesystem::path s_newest, s_shown; // the last one that came in, and the one it turned the page for
 
     void save() {
         auto r = saveMacro(s_name, s_ending);
@@ -624,14 +735,11 @@ class Menu : public Popup {
         }, !g.macro.inputs.empty(), true);
         button("Folder", 273, 55, [] { file::openFolder(macroDir()); });
 
-        std::vector<std::filesystem::path> files;
-        std::error_code ec;
-        for (auto& e : std::filesystem::directory_iterator(macroDir(), ec))
-            if (e.path().extension() == ".json" || e.path().extension() == ".gdr" || e.path().extension() == ".gdr2") files.push_back(e.path());
+        auto const& files = m_files;
         card(82, "Saved macros");
         if (files.empty()) {
             row(8);
-            return nothing("Nothing here yet. Record a level or let the Pathfinder beat it.");
+            return nothing("Nothing here yet. Record a level, let the Pathfinder beat it, or drop a macro onto the game.");
         }
         m_y += 21;
         pager(s_macroPage, (static_cast<int>(files.size()) + 3) / 4, kWidth - 74);
@@ -646,9 +754,65 @@ class Menu : public Popup {
                 s_status = r ? "Loaded " + name + (g.macro.path.empty() ? ", play it once to see its path in the editor" : "") : r.unwrapErr();
                 if (r) s_name = base;
                 m_dirty = true;
-            });
+            }, true, files[i] == s_newest);
             if (i % 2) row(26);
         }
+    }
+
+    // macros that get put into the folder show up at once, on the page that has them
+    void watch(float dt) {
+        if (m_nextLook -= dt; m_nextLook > 0) return;
+        m_nextLook = .5f;
+        auto files = macroFiles();
+        if (files == m_files && s_newest == s_shown) return;
+        bool const first = std::exchange(m_looked, true) == false;
+        if (!first) for (auto& file : files) if (std::ranges::find(m_files, file) == m_files.end()) s_newest = file;
+        m_files = std::move(files);
+        if (auto const it = std::ranges::find(m_files, s_newest); it != m_files.end() && s_newest != s_shown) s_macroPage = static_cast<int>(it - m_files.begin()) / 4;
+        s_shown = s_newest;
+        m_dirty = true;
+    }
+
+    // reopens it, the frame around the pages has colors too
+    static void reopen() {
+        Loader::get()->queueInMainThread([] {
+            if (!s_menu) return;
+            s_menu->onClose(nullptr);
+            toggleOpen();
+        });
+    }
+    void menuTab() {
+        auto mod = Mod::get();
+        card(106, "Colors");
+        std::vector<std::string> names;
+        int const count = static_cast<int>(std::size(kThemes));
+        int at = count;
+        for (auto& t : kThemes) {
+            if (t.back == kBack && t.button == kButton && t.accent == kActive) at = static_cast<int>(names.size());
+            names.push_back(t.name);
+        }
+        if (at == count) names.push_back("Custom");
+        choice("Theme", names, at, [mod, count](int i) {
+            auto& t = kThemes[i % count];
+            mod->setSettingValue<ccColor3B>("menu-back", t.back);
+            mod->setSettingValue<ccColor3B>("menu-button", t.button);
+            mod->setSettingValue<ccColor3B>("menu-accent", t.accent);
+            reopen();
+        });
+        row(27);
+        color("Background", kLeft, "menu-back", reopen);
+        color("Buttons", kRight, "menu-button", reopen);
+        row(24);
+        color("Highlights", kLeft, "menu-accent", reopen);
+
+        card(106, "Menu");
+        setting("Fireworks", kLeft, "fireworks");
+        setting("Snow", kRight, "snow");
+        row(24);
+        setting("Rain", kLeft, "rain");
+        setting("Pause menu button", kRight, "pause-button");
+        row(27);
+        button("Keys and everything else", kLeft, 190, [mod] { openSettingsPopup(mod, false); });
     }
 
     void look() {
@@ -876,6 +1040,26 @@ class Menu : public Popup {
     }
 
 public:
+    // somebody dropped files onto the game
+    static void drop(std::vector<std::filesystem::path> const& files) {
+        for (auto& file : files) {
+            auto const name = utils::string::pathToString(file.filename());
+            // it has to be one that opens. shortcut: while something runs it is just copied, the list says so when it is broken
+            bool const idle = g.mode == Mode::Off && !rendering();
+            if (idle) {
+                auto keep = g.macro;
+                if (auto const r = loadMacro(file); !r) { Notification::create(name + ": " + r.unwrapErr(), NotificationIcon::Error)->show(); continue; }
+                if (!keep.inputs.empty()) g.macro = std::move(keep); // that one may not be saved
+                else s_name = utils::string::pathToString(file.extension() == ".json" ? file.stem().stem() : file.stem());
+            }
+            auto const added = addMacro(file);
+            if (!added) { Notification::create(added.unwrapErr(), NotificationIcon::Error)->show(); continue; }
+            s_newest = added.unwrap(), s_shown.clear();
+            s_status = "Added " + utils::string::pathToString(added.unwrap().filename());
+            Notification::create(s_status, NotificationIcon::Success)->show();
+            if (s_menu) s_menu->m_nextLook = 0;
+        }
+    }
     static void toggleOpen() {
         if (s_menu) return s_menu->onClose(nullptr);
         if (auto pl = PlayLayer::get(); pl && !pl->m_isPaused && g.mode != Mode::Auto && !rendering()) pl->pauseGame(false);
@@ -946,11 +1130,35 @@ static void updateEditorPath() {
     }
 }
 
+static LRESULT CALLBACK dropProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (message == WM_DROPFILES) { // the game gets it too, in case another mod wants something
+        std::vector<std::filesystem::path> files;
+        auto const drop = reinterpret_cast<HDROP>(w);
+        for (UINT i = 0, n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); i < n; i++) {
+            std::wstring name(DragQueryFileW(drop, i, nullptr, 0), L'\0');
+            DragQueryFileW(drop, i, name.data(), static_cast<UINT>(name.size() + 1));
+            auto const lower = utils::string::toLower(utils::string::pathToString(name));
+            if (lower.ends_with(".gdr2") || lower.ends_with(".gdr") || lower.ends_with(".gdr.json")) files.emplace_back(name);
+        }
+        if (!files.empty()) Loader::get()->queueInMainThread([files] { Menu::drop(files); });
+    }
+    return DefSubclassProc(window, message, w, l);
+}
+static void watchDrops() {
+    static HWND watched = nullptr; // it is another one after changing to fullscreen
+    HWND const window = WindowFromDC(wglGetCurrentDC());
+    if (!window || window == watched) return;
+    watched = window;
+    DragAcceptFiles(window, TRUE);
+    SetWindowSubclass(window, dropProc, 1, 0);
+}
+
 // every frame, everywhere
 class Ticker : public CCObject {
 public:
     void update(float) override {
         readModSettings();
+        watchDrops();
         applyAudio();
         applyVsync();
         updateLabels();

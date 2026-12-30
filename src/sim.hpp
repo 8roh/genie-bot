@@ -23,7 +23,7 @@ enum Type : uint8_t {
     Breakable = 21, DualPortal = 23, SoloPortal = 24, Slope = 25, WavePortal = 26, RobotPortal = 27, Teleport = 28, GreenOrb = 29,
     BlackOrb = 32, SpiderPortal = 33, RedPad = 34, RedOrb = 35, CustomOrb = 36, DashOrb = 37, GravityDashOrb = 38, Special = 40,
     SwingPortal = 41, GravityToggle = 42, SpiderOrb = 43, SpiderPad = 44, TeleportOrb = 46, MovingHazard = 47,
-    Switch = 100, // ours: a trigger that takes something away when it is touched
+    Switch = 100, // ours: a trigger, key or coin that changes something when it is touched
 };
 enum Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
 
@@ -82,6 +82,8 @@ enum Flag : uint32_t {
     FollowsX = 16384, FollowsY = 32768 /* moves with the first player */, FollowsSecond = 65536 /* no, with the other one */,
     Mirrored = 131072 /* dash orb that points to the left */,
     Ends = 262144 /* a trigger takes it away when somebody gets to x = More::toX. the recording only knows in which frame that was */,
+    Appears = 524288 /* its gate brings it, all others take something away */,
+    Slides = 1048576 /* its gate moves it, see World::slides */,
 };
 
 inline int kindOf(uint8_t type) { return type == Solid || type == Breakable ? 1 : type == Hazard || type == MovingHazard ? 2 : 0; } // the order in a Frame
@@ -99,6 +101,7 @@ struct More { // what only a few kinds have
     float forceY = 0, angle = 0, redirectMod = 1, redirectMin = 0, redirectMax = 0;
     float pushX = 0, pushY = 0; // force blocks. with `force` the push goes from redirectMin to redirectMax over `toX` units towards `angle`, `relative` ones push away from their middle
     int key = 0;
+    int next = 0;               // what else happens in the same tick, after this one. counted from 1
     bool operator==(More const&) const = default;
 };
 
@@ -106,9 +109,10 @@ struct Object { // as it is at some moment
     uint32_t id = 0; // its unique id, never 0
     uint8_t type = Solid, slope = 0;
     uint8_t gate = 0; // see World::gates, counted from 1
+    uint8_t slide = 0; // see World::slides, counted from 1
     uint32_t flags = 0;
     int16_t col = 0, row = 0;
-    int16_t special = 0; // object id of special blocks and speed portals
+    int16_t special = 0; // object id of special blocks and speed portals, or how much an orb or Switch counts
     Rect box;
     float x = 0, y = 0, lastX = 0, lastY = 0, radius = 0, angle = 0, lastAngle = 0;
     int32_t turned = -1, more = -1;
@@ -134,7 +138,45 @@ struct Frame { // one tick of the recording
     float lo = 0, hi = 0;       // fixed borders, when hi > 0
 };
 
-constexpr int kGates = 8; // shortcut: the first ones of a level, more are just always closed or open. until a level has more
+constexpr int kGates = 32; // shortcut: the first ones of a level, more are just always closed or open. until a level has more
+
+constexpr int kTimers = 8;  // shortcut: of those with a delay or something that moves, more just stay where the recording had them. until a level has more
+
+// how far a move trigger got after `t` of its time (0 to 1), by its easing like the game counts them
+inline double eased(int type, double rate, double t) {
+    constexpr double pi = 3.14159265358979323846;
+    t = std::clamp(t, 0., 1.);
+    if (t == 0 || t == 1) return t;
+    rate = rate > 0 ? rate : 1;
+    auto bounce = [](double t) {
+        if (t < 1 / 2.75) return 7.5625 * t * t;
+        if (t < 2 / 2.75) return t -= 1.5 / 2.75, 7.5625 * t * t + .75;
+        if (t < 2.5 / 2.75) return t -= 2.25 / 2.75, 7.5625 * t * t + .9375;
+        return t -= 2.625 / 2.75, 7.5625 * t * t + .984375;
+    };
+    double const twice = t * 2, back = 1.70158, both = back * 1.525;
+    switch (type) {
+        case 1: return twice < 1 ? .5 * std::pow(twice, rate) : 1 - .5 * std::pow(2 - twice, rate);
+        case 2: return std::pow(t, rate);
+        case 3: return std::pow(t, 1 / rate);
+        case 4: { double const v = twice - 1, wave = std::sin((v - rate / 4) * 2 * pi / rate); return v < 0 ? -.5 * std::pow(2, 10 * v) * wave : std::pow(2, -10 * v) * wave * .5 + 1; }
+        case 5: return -std::pow(2, 10 * (t - 1)) * std::sin((t - 1 - rate / 4) * 2 * pi / rate);
+        case 6: return std::pow(2, -10 * t) * std::sin((t - rate / 4) * 2 * pi / rate) + 1;
+        case 7: return twice < 1 ? (1 - bounce(1 - twice)) * .5 : bounce(twice - 1) * .5 + .5;
+        case 8: return 1 - bounce(1 - t);
+        case 9: return bounce(t);
+        case 10: return twice < 1 ? .5 * std::pow(2, 10 * (twice - 1)) : .5 * (2 - std::pow(2, -10 * (twice - 1)));
+        case 11: return std::pow(2, 10 * (t - 1)) - .001;
+        case 12: return 1 - std::pow(2, -10 * t);
+        case 13: return -.5 * (std::cos(pi * t) - 1);
+        case 14: return 1 - std::cos(t * pi / 2);
+        case 15: return std::sin(t * pi / 2);
+        case 16: return twice < 1 ? twice * twice * ((both + 1) * twice - both) / 2 : (twice - 2) * (twice - 2) * ((both + 1) * (twice - 2) + both) / 2 + 1;
+        case 17: return t * t * ((back + 1) * t - back);
+        case 18: return (t - 1) * (t - 1) * ((back + 1) * (t - 1) + back) + 1;
+        default: return t;
+    }
+}
 
 struct Serial { // of each its own, copies too
     uint64_t n = next();
@@ -181,16 +223,24 @@ struct World {
     std::vector<std::vector<float>> heights; // of everything that can be touched, by section
     struct Mine { int frame; float x, y, vy; int player = 0; };
     // hazards that go away after enough orb clicks. most can be passed some other way, `must` = this one cant
-    struct Gate { int need = 0, orbs = 0; bool must = false, lane = false; /* opens when somebody touches a trigger, maybe in the lane of the other player */ int each() const { return (need + orbs - 1) / orbs; } };
+    struct Gate { int need = 0, orbs = 0; bool must = false, lane = false; uint8_t also = 0; /* the next one that counts the same clicks, from 1 */ uint8_t timer = 0; /* in State::since, from 1 */ float delay = 0; /* seconds from the last click on */ float by = 1e9f; /* the level looks at it there, what comes later does not count */  /* opens when somebody touches a trigger, maybe in the lane of the other player */ int each() const { return (need + orbs - 1) / orbs; } };
     std::vector<Gate> gates;
+    // things that move once a gate opens. the recording has them where they rest
+    struct Slide { int gate = 0; float x = 0, y = 0, takes = 0; int easing = 0; float rate = 1; };
+    std::vector<Slide> slides;
+    bool feeds(Object const& o, int gate) const {
+        if (o.type != CustomOrb && o.type != Switch) return false;
+        for (int g = o.gate; g; g = gates[g - 1].also) if (g == gate + 1) return true;
+        return false;
+    }
     // Is it right in front of the end? Then it checks the whole level and there is no way around it, so better know that from the start
     bool final(int gate) const {
-        return !gates[gate].lane && std::any_of(objects.begin(), objects.end(), [&](Object const& o) { return o.gate == gate + 1 && o.type != CustomOrb && o.type != Switch && o.x > end - 600 && o.x < end; });
+        return !gates[gate].lane && std::any_of(objects.begin(), objects.end(), [&](Object const& o) { return o.gate == gate + 1 && o.type != CustomOrb && o.type != Switch && !o.is(Appears) && o.x > end - 600 && o.x < end; });
     }
     // how many of its orbs are still coming, by tick. ones p1 never got past always count
     std::vector<uint8_t> ahead(int gate) const {
         std::unordered_map<uint32_t, int> last;
-        for (auto& o : objects) if ((o.type == CustomOrb || o.type == Switch) && o.gate == gate + 1) last[o.id] = ticks();
+        for (auto& o : objects) if (feeds(o, gate)) last[o.id] = ticks();
         for (auto& l : last) for (auto seen : {&frames, &second}) if (seen == &frames || l.second < ticks()) for (int t = static_cast<int>(seen->size()); t-- > 0;) {
             auto& f = (*seen)[t];
             uint32_t i = f.at, e = i + f.others;
@@ -210,9 +260,12 @@ struct World {
     std::vector<Rect> spots;    // triggers the recording hit on purpose. a route has to hit them too or nothing matches
     std::vector<float> ends;    // the right sides of pads and gravity portals that stay where they are and work once, sorted. the same in all recordings
     int first = 0;              // tick of the first frame
-    int sub = 1;                // at very high rates a frame is this many ticks long, one for each would be gigabytes. `dt` is that of a tick
+    int steps = 1;              // physics steps per tick, 2.1 has 4. `dt` is that of a step
+    int per() const { return sub * steps; }
+    float dtOf(Frame const& f) const { return f.dt * steps; } // of the whole tick
+    int sub = 1;                // at very high rates a frame is this many ticks long, one for each would be gigabytes
     float sectionX = 100, sectionY = 100, ceiling = 1e9f, end = 1e9f;
-    bool fixGravity = false, circles = false, noSqueeze = false, unlinked = false, legacyRobot = false, impulseFix = false, two = false /* players */, turnSync = false, turns = false /* has sideways parts */;
+    bool fixGravity = false, circles = false, noSqueeze = false, unlinked = false, legacyRobot = false, impulseFix = false, two = false /* players */, turnSync = false, exact = false /* 2.1 doesnt round the speed */, turns = false /* has sideways parts */;
     bool empty(float x, float side, float y0, float y1) const {
         int const n = static_cast<int>(heights.size());
         for (int c = std::max(0, static_cast<int>((x - side) / sectionX)); c <= static_cast<int>((x + side) / sectionX) && c < n; c++)
@@ -286,7 +339,7 @@ struct State {
     float lag = 0;              // how far off the height followers are from the recording
     int frame = 0, frame2 = 0;  // in World::frames and World::second
     int place = 0, place2 = 0;  // or in World::places, counted from 1
-    int part = 0;               // ticks since the start of the frame, see World::sub
+    int part = 0;               // steps since the start of the frame, see World::per
     uint8_t aimed = 0;          // who flies at the height of a gap now, see Solver::drive()
     uint8_t world = 0;          // which recording, see World::as
     uint32_t events = 0;        // what happened that matters to both players and when. same number = they fit together
@@ -302,6 +355,7 @@ struct State {
     std::array<uint32_t, 8> kept{}, keptNow{}; // those that work again, while it is inside
     uint32_t killer = 0;
     std::array<std::array<uint8_t, kGates>, 2> clicks{}; // on the orbs of World::gates, by player
+    std::array<float, kTimers> since{}; // when the gates with a timer got enough clicks, 0 = not yet
     bool operator==(State const&) const = default;
 };
 
@@ -345,13 +399,13 @@ class Sim {
     bool resized = false, clicking = false;
 
     // == helpers
-    static void set(Player& p, double v) { p.vy = round3(v); }
+    void set(Player& p, double v) const { p.vy = w.exact ? v : round3(v); }
     // everything in `f`. things that follow p1 are where the recorded p1 had them, so move them if were somewhere else
     struct Shifted {
         Frame const* of = nullptr; // made for this one
         Object const* objectsOf = nullptr;
         uint64_t world = 0, size = 0;
-        struct Moving { uint32_t from, at; Rect box; float x, y; bool second; }; // in World::nearby, here. x and y: 1 if it follows that way
+        struct Moving { uint32_t from, at; Rect box; float x, y; int by; }; // in World::nearby, here. x and y: 1 if it follows that way
         std::vector<Moving> moving;
         Frame f;
         std::vector<Object const*> objects;
@@ -365,7 +419,18 @@ class Sim {
     Shifted* shifted = nullptr;
     Rect const* rects = nullptr;
     uint32_t const* ids = nullptr;
-    struct Off { float x = 0, y = 0, lastX = 0, lastY = 0; bool any() const { return std::abs(x) > .01f || std::abs(y) > .01f; } } off[2]; // from where the players were recorded
+    struct Off { float x = 0, y = 0, lastX = 0, lastY = 0; bool any() const { return std::abs(x) > .01f || std::abs(y) > .01f; } };
+    std::array<Off, 2 + kTimers> off{}; // from where the players were recorded, and how far each of World::slides is
+    static int moverOf(Object const& o) { return o.is(Slides) ? 1 + o.slide : o.is(FollowsSecond); }
+    // of the slide `i` at that time
+    std::pair<float, float> slid(size_t i, double time) const {
+        auto& m = w.slides[i];
+        auto& g = w.gates[m.gate - 1];
+        float const since = s.since[g.timer - 1];
+        if (since == 0) return {0.f, 0.f};
+        double const t = time - since - g.delay, part = m.takes > 0 ? eased(m.easing, m.rate, t / m.takes) : t >= 0;
+        return {static_cast<float>(m.x * part), static_cast<float>(m.y * part)};
+    }
     Object const& object(uint32_t i) const {
         if (!shifted) return w.objects[w.nearby[i]];
         auto const o = shifted->objects[i];
@@ -380,9 +445,10 @@ class Sim {
         auto& h = *shifted;
         h.made[n] = h.now;
         auto& o = h.own[n] = w.objects[w.nearby[h.moving[n].from]];
-        auto& by = off[o.is(FollowsSecond)];
-        float const x = o.is(FollowsX) ? by.x : 0, y = o.is(FollowsY) ? by.y : 0;
-        o.x += x, o.y += y, o.lastX += o.is(FollowsX) ? by.lastX : 0, o.lastY += o.is(FollowsY) ? by.lastY : 0;
+        auto& by = off[moverOf(o)];
+        bool const alongX = o.flags & (FollowsX | Slides), alongY = o.flags & (FollowsY | Slides);
+        float const x = alongX ? by.x : 0, y = alongY ? by.y : 0;
+        o.x += x, o.y += y, o.lastX += alongX ? by.lastX : 0, o.lastY += alongY ? by.lastY : 0;
         o.box.x0 += x, o.box.x1 += x, o.box.y0 += y, o.box.y1 += y;
         o.col = column(o.x), o.row = row(o.y);
         if (o.is(Turned)) {
@@ -406,14 +472,14 @@ class Sim {
             for (int kind = 0; kind < 3; kind++) {
                 auto add = [&](uint32_t k) {
                     auto& o = w.objects[w.nearby[k]];
-                    h.moving.push_back({k, static_cast<uint32_t>(h.objects.size()), w.rects[k], o.is(FollowsX) ? 1.f : 0, o.is(FollowsY) ? 1.f : 0, o.is(FollowsSecond)});
+                    h.moving.push_back({k, static_cast<uint32_t>(h.objects.size()), w.rects[k], o.flags & (FollowsX | Slides) ? 1.f : 0, o.flags & (FollowsY | Slides) ? 1.f : 0, moverOf(o)});
                     h.objects.push_back(&h.own[h.moving.size() - 1]), h.rects.push_back({}), h.ids.push_back(w.objects[w.nearby[k]].id);
                 };
                 uint32_t const follow = f->followAt, last = follow + f->follow, from = i;
                 uint32_t const e = i + *counts[kind];
                 for (; i < e; i++) {
                     auto& o = w.objects[w.nearby[i]];
-                    uint32_t k = o.flags & (FollowsX | FollowsY) ? follow : last;
+                    uint32_t k = o.flags & (FollowsX | FollowsY | Slides) ? follow : last;
                     while (k < last && w.nearby[k] != w.nearby[i]) k++;
                     if (k < last) add(k); // the order matters
                     else h.objects.push_back(&o), h.rects.push_back(w.rects[i]), h.ids.push_back(w.ids[i]); // in the frame where it starts to follow it is not one of those yet
@@ -426,7 +492,7 @@ class Sim {
         if (!known) h.boxes.resize(h.own.size()), h.made.assign(h.own.size(), 0), h.now = 0;
         h.now++;
         for (auto& m : h.moving) {
-            float const x = m.x * off[m.second].x, y = m.y * off[m.second].y;
+            float const x = m.x * off[m.by].x, y = m.y * off[m.by].y;
             h.rects[m.at] = {m.box.x0 + x, m.box.y0 + y, m.box.x1 + x, m.box.y1 + y};
         }
         shifted = &h, f = &h.f, rects = h.rects.data(), ids = h.ids.data();
@@ -462,15 +528,37 @@ class Sim {
     bool wasUsed(uint32_t id) const { return std::find(s.used.begin(), s.used.end(), id) != s.used.end(); }
     bool wasUsed(Object const& o) const { return o.rank ? s.been[cur].has(o.rank - 1) : wasUsed(key(o)); }
     void use(Object const& o) { if (o.rank) s.been[cur].set(o.rank - 1); else if (!o.is(Again)) remember(key(o), o); }
-    // needs both players clicks to know
+    bool enough(Object const& o) const {
+        auto& gate = w.gates[o.gate - 1];
+        return s.clicks[0][o.gate - 1] + s.clicks[1][o.gate - 1] >= gate.need && (gate.delay <= 0 || s.time + 1e-4 >= s.since[gate.timer - 1] + gate.delay);
+    }
+    void click(Player const& p, Object const& o) {
+        for (int g = o.gate; g; g = w.gates[g - 1].also) {
+            auto& gate = w.gates[g - 1];
+            if (p.x > gate.by) continue;
+            auto& n = s.clicks[cur][g - 1];
+            n = static_cast<uint8_t>(std::min(255, n + std::max<int>(1, o.special)));
+            if (gate.timer && !s.since[gate.timer - 1]) {
+                concernsBoth(o);
+                if (s.clicks[0][g - 1] + s.clicks[1][g - 1] >= gate.need) s.since[gate.timer - 1] = static_cast<float>(s.time + static_cast<double>(w.frames.empty() ? .25f : w.frames[s.frame].dt) * w.per() / 60); // it takes one more tick. measured
+            }
+        }
+    }
+    // is it gone? needs both players clicks to know
     bool opened(Object const& o) {
         if (!o.gate) return false;
+        if (o.is(Appears)) {
+            concernsBoth(o);
+            if (enough(o)) return false;
+            if (kindOf(o.type) != 2) sealed = o.gate; // nobody misses a spike that is not there
+            return true;
+        }
         if (wasUsed(key(o))) return true;
         auto const a = s.clicks[0][o.gate - 1], b = s.clicks[1][o.gate - 1];
         concernsBoth(o);
         s.events = (s.events ^ a ^ b << 8) * 0x9E3779B1u;
         if (alone && s.dual && w.gates[o.gate - 1].lane) return true; // the other one has to do it, that shows when both fly
-        if (a + b < w.gates[o.gate - 1].need) return sealed = o.gate, false;
+        if (!enough(o)) return sealed = o.gate, false;
         remember(key(o), o);
         return true;
     }
@@ -707,7 +795,7 @@ class Sim {
         (plain ? ringNow : o.type == CustomOrb ? customNow : teleportNow) = true;
         if (plain) p.padded = true, turn(p, o);
         switch (o.type) {
-            case CustomOrb: if (o.gate) s.clicks[cur][o.gate - 1]++; p.fresh = false; return;
+            case CustomOrb: click(p, o); p.fresh = false; return;
             case TeleportOrb: teleport(p, o); p.fresh = false; return;
             case SpiderOrb:
                 if (o.is(Down) != p.down) flip(p, !p.down);
@@ -856,14 +944,14 @@ class Sim {
             n = 0;
             for (uint32_t i = f->at, e = i + f->others + f->solids; i < e && n < static_cast<int>(found.size()); i++) {
                 auto const o = then(object(i));
-                if ((o.type == Solid || o.type == Slope || (o.type == Breakable && !wasUsed(o.id))) && o.box.touches(r)) found[n++] = o;
+                if ((o.type == Solid || o.type == Slope || (o.type == Breakable && !wasUsed(o.id))) && o.box.touches(r) && !(o.is(Appears) && !enough(o))) found[n++] = o;
             }
             std::stable_sort(found.begin(), found.begin() + n, [&](auto& a, auto& b) { return order(a) < order(b); });
         };
         gather(ahead);
         for (uint32_t i = f->at + f->others + f->solids, e = i + f->hazards; i < e; i++) {
             auto const o = then(object(i));
-            if (!o.box.touches(spikes) || (o.gate && s.clicks[0][o.gate - 1] + s.clicks[1][o.gate - 1] >= w.gates[o.gate - 1].need)) continue;
+            if (!o.box.touches(spikes) || (o.gate && enough(o) != o.is(Appears))) continue;
             if (o.is(Turned) && o.radius <= 0) {
                 Box const r = Box::around((spikes.x0 + spikes.x1) * .5f, (spikes.y0 + spikes.y1) * .5f, spikes.x1 - spikes.x0, spikes.y1 - spikes.y0, 0);
                 if (!turned(o).covers(r) || !r.covers(turned(o))) continue;
@@ -1410,7 +1498,7 @@ class Sim {
             case SoloPortal: dual(p, o, false); break;
             case Teleport: if (enters(o)) teleport(p, o); break;
             case YellowPad: case PinkPad: case RedPad: case SpiderPad: case GravityPad: pad(p, o); break;
-            case Switch: s.clicks[cur][o.gate - 1] = 1; break;
+            case Switch: if (!wasUsed(o.id)) remember(o.id, o), click(p, o); break; // once for both players
             case Modifier:
                 if (enters(o)) use(o), nextSpeed = o.special == 200 ? .7f : o.special == 201 ? .9f : o.special == 202 ? 1.1f : o.special == 203 ? 1.3f : 1.6f;
                 if (nextSpeed > 0 && nextSpeed != p.speed && s.dual) concernsBoth(o);
@@ -1544,7 +1632,7 @@ class Sim {
             if (resized) if (auto& o = object(i); section != (o.col << 16 | (o.row & 0xffff))) resized = false, p.wide = p.side(), me = rect(p); // the old size counts for the rest of the section
             if (!touches(i)) continue;
             auto& o = object(i);
-            if (!reachable(o) || (!o.is(Again) && o.type != Slope && o.type != Special && wasUsed(o))) continue;
+            if (!reachable(o) || (!o.is(Again) && o.type != Slope && o.type != Special && wasUsed(o)) || (o.is(Appears) && opened(o))) continue;
             if (o.radius > 0 && !inCircle(p, o)) continue;
             if (!turnedHit(p, o)) continue;
             section = o.col << 16 | (o.row & 0xffff);
@@ -1663,7 +1751,7 @@ class Sim {
     }
     void see() {
         shifted = nullptr, rects = w.rects.data(), ids = w.ids.data();
-        if (f->follow && (off[0].any() || off[1].any())) shift();
+        if (f->follow && std::any_of(off.begin(), off.begin() + 2 + w.slides.size(), [](Off const& o) { return o.any(); })) shift();
     }
 
     void click(Player& p, int i, bool down) {
@@ -1770,8 +1858,13 @@ public:
 
     // `only` = just that player with the button in its place in `hold`. fine as long as nothing is `shared`
     void tick(uint8_t hold, int only = -1) {
+        for (int k = 0; k < w.steps && !s.dead && !s.done; k++) step(k ? hold & 3 : hold, only);
+    }
+
+private:
+    void step(uint8_t hold, int only) {
         alone = only == 0;
-        auto was = [&](float now, float last) { return w.sub == 1 ? last : now - (now - last) / w.sub; }; // one tick ago, not one frame
+        auto was = [&](float now, float last) { return w.per() == 1 ? last : now - (now - last) / w.per(); }; // one step ago, not one frame
         if (only < 1 && !w.frames.empty()) { // alone, the second player only knows the recorded first one
             auto& now = w.frames[s.frame];
             auto& last = w.frames[std::max(0, s.frame - 1)];
@@ -1782,6 +1875,13 @@ public:
             auto& now = w.second[s.frame2];
             auto& last = w.second[std::max(0, s.frame2 - 1)];
             off[1] = {s.p[1].x - now.x, s.p[1].y - now.y, s.p[1].lastX - was(now.x, last.x), s.p[1].lastY - was(now.y, last.y)};
+        }
+        for (size_t i = 0; i < w.slides.size(); i++) { // in the tick that starts now
+            double const dt = static_cast<double>(w.frames.empty() ? .25f : w.frames[s.frame].dt) / 60;
+            auto [x, y] = slid(i, s.time + dt);
+            auto [lastX, lastY] = slid(i, s.time);
+            if (!w.frames.empty() && w.frames[s.frame].sideways) std::swap(x, y), std::swap(lastX, lastY);
+            off[2 + i] = {x, y, lastX, lastY};
         }
         look(std::max(0, only));
         float const dt = f->dt;
@@ -1806,9 +1906,9 @@ public:
         if (s.dead) return;
         if (only < 1) rotate(s.p[0], dt);
         if (s.dual && only) rotate(s.p[1], dt);
-        if (!w.frames.empty() && !s.part) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) if (int const to = (i && !w.second.empty() ? w.second[s.frame2] : w.frames[s.frame]).jump[i]) {
+        if (!w.frames.empty() && !s.part) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) if (int const to = (i && !w.second.empty() ? w.second[s.frame2] : w.frames[s.frame]).jump[i]) for (int at = to; at; at = w.more[at - 1].next) {
             Object by;
-            by.type = TeleportOrb, by.more = to - 1;
+            by.type = TeleportOrb, by.more = at - 1;
             teleport(s.p[i], by);
         }
         if (only < 1) look(0);
@@ -1822,7 +1922,7 @@ public:
             if (s.p[i].mode == Ball) respin(s.p[i]);
         }
         s.done = s.p[0].x >= w.end && (!w.turns || (w.frames[s.frame].sideways == w.frames.back().sideways && s.frame + 240 * w.sub > w.ticks()));
-        if (++s.part < w.sub) return;
+        if (++s.part < w.per()) return;
         s.part = 0;
         if (only < 1) follow(w, w.frames, s.frame, s.place, s.p[0].x);
         if (only < 1 && !all.others.empty()) choose();

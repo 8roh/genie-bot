@@ -39,10 +39,58 @@ inline uint64_t keyOf(World const& w, State const& s, float fine, int only = -1)
             | owes(p) << 56 | static_cast<uint64_t>(p.speed * 10) << 14 | cell((p.x - w.frames[std::min<int>(s.frame, w.ticks() - 1)].x) * 5) << 20 | (p.mode == Robot ? cell(std::min(p.hold, 1.5) * 8) << 40 : 0) | (p.dashing ? cell(p.dashY * 20) << 48 : 0));
     }
     for (size_t g = 0; g < w.gates.size(); g++) if (w.gates[g].must) h = mix(h, only == 0 ? s.clicks[0][g] : only == 1 ? s.clicks[1][g] : s.clicks[0][g] + s.clicks[1][g]);
+    for (auto& gate : w.gates) if (gate.timer) if (float const at = s.since[gate.timer - 1]; at > 0) h = mix(h, gate.timer | cell(std::min(s.time - at, 20.) * 60) << 8); // how far what it moves is
     uint64_t used = 0;
     for (size_t i = 0; i < s.used.size(); i++) if (s.used[i] && s.usedTo[i] + 20 > s.p[std::max(0, only)].x && (only < 0 || (s.used[i] >> 30 & 1) == static_cast<uint32_t>(only))) used += mix(7, s.used[i]);
     if (!w.ends.empty()) for (uint32_t i = 0; i < 1u + s.dual; i++) if (only < 0 || only == static_cast<int>(i)) for (uint32_t k = 0; k < s.been[i].bits.size(); k++) if (s.been[i].bits[k]) used += mix(i << 8 | k, s.been[i].bits[k]);
     return mix(h, used);
+}
+
+// Sideways parts use the same x again for something else, so for the guides each part gets a strip of its own: this much further right, by frame.
+// empty = the level never turns, x is enough
+struct Strips {
+    std::vector<float> by;
+    float end = 0;
+    float at(int frame) const { return by.empty() ? 0 : by[std::clamp(frame, 0, static_cast<int>(by.size()) - 1)]; }
+};
+inline Strips stripsOf(World const& w) {
+    Strips out;
+    out.end = w.end;
+    if (!w.turns) return out;
+    out.by.resize(w.frames.size());
+    out.end = 0;
+    for (size_t from = 0, to; from < w.frames.size(); from = to) {
+        float low = 1e9f, high = -1e9f;
+        for (to = from; to < w.frames.size() && w.frames[to].sideways == w.frames[from].sideways && w.frames[to].left == w.frames[from].left; to++)
+            for (auto seen : {&w.frames, &w.second}) if (to < seen->size()) low = std::min(low, (*seen)[to].x), high = std::max(high, (*seen)[to].x);
+        for (size_t t = from; t < to; t++) out.by[t] = out.end + 100 - low;
+        out.end += high - low + 200;
+    }
+    return out;
+}
+// from where to where an object reaches between two x, nothing = it is not there. saws and turned spikes are smaller than the box around them
+inline std::optional<std::pair<float, float>> spanOf(World const& w, Object const& o, Rect const& r, float x0, float x1) {
+    if (r.x1 <= x0 || r.x0 >= x1) return {};
+    if (o.radius > 0) {
+        float const off = std::max({0.f, x0 - o.x, o.x - x1});
+        if (off >= o.radius) return {};
+        float const high = std::sqrt(o.radius * o.radius - off * off);
+        return std::pair{o.y - high, o.y + high};
+    }
+    if (!o.is(Turned) || o.turned < 0) return std::pair{r.y0, r.y1};
+    auto& b = w.boxes[o.turned];
+    float low = 1e9f, high = -1e9f;
+    for (int i = 0; i < 4; i++) {
+        float const ax = b.x[i], ay = b.y[i], bx = b.x[(i + 1) % 4], by = b.y[(i + 1) % 4];
+        if (std::max(ax, bx) < x0 || std::min(ax, bx) > x1) continue;
+        for (float x : {std::clamp(ax, x0, x1), std::clamp(bx, x0, x1)}) {
+            float const y = std::abs(bx - ax) < 1e-4f ? 0 : ay + (by - ay) * (x - ax) / (bx - ax);
+            if (std::abs(bx - ax) < 1e-4f) low = std::min({low, ay, by}), high = std::max({high, ay, by});
+            else low = std::min(low, y), high = std::max(high, y);
+        }
+    }
+    if (low > high) return {};
+    return std::pair{low, high};
 }
 
 class Solver {
@@ -53,7 +101,7 @@ public:
 
     Solver(std::shared_ptr<World const> world, State const& start, Options options) : w(std::move(world)), o(options) {
         first = start, calm = o.few;
-        if (w->sub > 1) gaps = findGaps(*w), tunnels = findTunnels(*w), hulls = findHulls();
+        if (w->sub > 1) strips = stripsOf(*w), gaps = findGaps(*w, strips), tunnels = findTunnels(*w, strips), hulls = findHulls();
         for (int g = 0; g < static_cast<int>(w->gates.size()); g++) {
             ahead[g] = w->ahead(g);
             for (int t = w->ticks(); t-- > 0 && !gateAt[g];) for (uint32_t i = w->frames[t].at + w->frames[t].others, e = i + w->frames[t].solids + w->frames[t].hazards; i < e; i++)
@@ -99,7 +147,7 @@ public:
         bool tunnel[2]{};
         s.aimed = 0;
         for (int k = 0; k < 1 + both; k++) if (way >> k & kAim) {
-            auto const all = goals(s.p[k], true);
+            auto const all = goals(s, k, true);
             size_t const which = (way >> k & 1) | (way >> k & 4) / 2 | (way >> k & 16) / 4;
             goal[k] = which < all.n ? all.y[which] : s.p[k].y, tunnel[k] = which == all.tunnel;
         }
@@ -108,7 +156,7 @@ public:
             for (int k = 0; k < 2; k++) if (!(way >> k & kAim)) hold |= way & (t ? 1 : 1 | Sim::kAgain | Sim::kTwice) << k;
             for (int k = 0; k < 1 + both; k++) if (tunnel[k]) { // it is somewhere else in every tick, and where it will be after this one counts
                 auto& p = s.p[k];
-                if (float const y = along(p, .5f, static_cast<float>(p.speed * speedOf(p.speed).x * w->frames[0].dt)); y >= 0) goal[k] = y;
+                if (float const y = along(p, .5f, static_cast<float>(p.speed * speedOf(p.speed).x * w->dtOf(w->frames[0])), stripOf(s, k)); y >= 0) goal[k] = y;
             }
             for (int k = 0; k < 1 + both; k++) if (way >> k & kAim && (only < 0 || only == k)) hold = steer(s, k, goal[k], hold, both ? k : only, d.ticks); // alone, what kills the other one says nothing
             Sim sim(*w, s);
@@ -196,15 +244,19 @@ public:
         return now.done == then.done ? way : before;
     }
     // the middle of the gaps ahead: the four nearest, and the four tightest a bit further on, those have to be aimed at early
-    Goals goals(Player const& p, bool tunnels = false) const {
+    float stripOf(State const& s, int k) const { return strips.at(k && !w->second.empty() ? s.frame2 : s.frame); }
+    Goals goals(State const& s, int k, bool tunnels = false) const {
+        auto& p = s.p[k];
+        float const strip = stripOf(s, k);
+        int const frame = k && !w->second.empty() ? s.frame2 : s.frame;
         Goals g;
         if (!p.flies() && p.mode != Cube) return g;
-        int const dir = p.left ? -1 : 1, at = static_cast<int>((p.x - dir * (p.side() * .5f + 1)) / kColumn); // the one that its back is still in
+        int const dir = p.left ? -1 : 1, at = static_cast<int>((p.x + strip - dir * (p.side() * .5f + 1)) / kColumn); // the one that its back is still in
         for (auto [first, last] : {std::pair{0, 8}, {9, 40}}) {
             std::array<float, 4> worse;
             size_t const from = g.n;
             for (int i = first; i <= last; i++) if (int const c = at + i * dir; c >= 0 && c < static_cast<int>(gaps.size())) for (auto& gap : gaps[c]) {
-                float const y = gap.middle(p), away = std::abs(y - p.y), room = gap.room(p), by = first ? room : away;
+                float const y = gap.middle(p) + gap.moves * std::max(0, frame - gap.frame), away = std::abs(y - p.y), room = gap.room(p), by = first ? room : away;
                 if (room <= 0 || !gap.steered(p) || away > 12 + i * kColumn * 2.2f || std::any_of(g.y.begin(), g.y.begin() + g.n, [&](float o) { return std::abs(o - y) < .004f; })) continue;
                 size_t k = g.n < from + 4 ? g.n++ - from : worse[3] > by ? 3 : 4;
                 if (k > 3) continue;
@@ -212,7 +264,7 @@ public:
                 worse[k] = by, g.y[from + k] = y;
             }
         }
-        if (float const y = tunnels ? along(p, .5f) : -1; y >= 0) g.n = std::min<size_t>(8, g.n + 1), g.tunnel = g.n - 1, g.y[g.tunnel] = y;
+        if (float const y = tunnels ? along(p, .5f, 0, strip) : -1; y >= 0) g.n = std::min<size_t>(8, g.n + 1), g.tunnel = g.n - 1, g.y[g.tunnel] = y;
         return g;
     }
     // as many as there are orbs and a jump after them. when it is held already, the first press needs one too
@@ -255,7 +307,7 @@ public:
             ticks++;
             if (x.dead) continue;
             auto& q = x.p[k];
-            float const ahead = p.mode == Wave || p.mode == Cube || (p.mode == Ufo && again) ? 0 : 3 / w->frames[0].dt; // the others cant stop at once
+            float const ahead = p.mode == Wave || p.mode == Cube || (p.mode == Ufo && again) ? 0 : 3 / w->dtOf(w->frames[0]); // the others cant stop at once
             float const off = std::abs(q.y + (q.y - p.y) * ahead - y) + (q.dashing && std::abs(q.dashY) > .05 ? 5.f : 0.f) + (2 * n + (down && !(s.hold >> k & 1))) * kClick; // letting go is free, or it could not click again
             if (off < least) least = off, best = now;
         }
@@ -264,6 +316,8 @@ public:
     struct Gap {
         float lo, hi;
         bool deadly[2]; // a spike counts with all of the hitbox, a block only with the core
+        float moves = 0; // up, per frame since that one
+        int frame = 0;
         float side(Player const& p, int i) const {
             if (p.mode == Wave) return deadly[i] ? p.side() * .5f : 1.5f;
             if (!deadly[i] && (p.mode == Cube ? (i == 0) == p.down /* its head */ : hi - lo < p.side())) return 4.5f;
@@ -277,29 +331,48 @@ public:
     static constexpr float kColumn = 8;
     using Gaps = std::vector<std::vector<Gap>>; // by column, up to 45 units high
     static bool opens(World const& w, uint32_t i) { auto const gate = w.objects[w.nearby[i]].gate; return gate && w.gates[gate - 1].lane; }
-    static Gaps findGaps(World const& w) {
-        if (w.turns) return {}; // shortcut: by x, so no guides in levels with sideways parts. do them by tick when a level with tight ones needs it
-        Gaps all(static_cast<size_t>(std::clamp(w.end / kColumn, 0.f, 1e6f)) + 2);
-        std::vector<bool> seen(all.size());
-        std::vector<std::pair<Rect, bool>> spans;
+    // how far something goes until somebody has come `ahead` units closer
+    static float laterBy(World const& w, Frame const& f, float now, float last, float ahead) {
+        float const step = 5.77f * .9f * f.dt * w.per(); // shortcut: at normal speed, the frame right there corrects it
+        return ahead <= 0 || step <= 0 ? 0 : (now - last) * w.per() * ahead / step;
+    }
+    static Gaps findGaps(World const& w, Strips const& strips) {
+        Gaps all(static_cast<size_t>(std::clamp(strips.end / kColumn, 0.f, 1e6f)) + 2);
+        std::vector<uint8_t> seen(all.size()); // 1 = from further away, 2 = by somebody who was there
+        struct Span { float y0, y1, moves; bool deadly; };
+        std::vector<Span> spans;
         for (auto frames : {&w.frames, &w.second}) for (auto& f : *frames) for (int ahead : {0, 3}) { // how it is when someone gets there, or a bit before
-            int const c = static_cast<int>(f.x / kColumn) + ahead;
-            if (c < 0 || c >= static_cast<int>(all.size()) || seen[c]) continue;
-            seen[c] = true;
-            float const x0 = c * kColumn, x1 = x0 + kColumn;
+            float const strip = strips.at(static_cast<int>(&f - frames->data()));
+            int const c = static_cast<int>((f.x + strip) / kColumn) + ahead;
+            if (c < 0 || c >= static_cast<int>(all.size()) || seen[c] == 2 || (seen[c] && ahead)) continue;
+            float const x0 = c * kColumn - strip, x1 = x0 + kColumn;
+            bool moves = false;
             spans.clear();
-            for (uint32_t i = f.at + f.others, solids = i + f.solids, e = solids + f.hazards; i < e; i++) if (auto& r = w.rects[i]; r.x1 > x0 && r.x0 < x1 && !opens(w, i)) spans.push_back({r, i >= solids});
-            std::sort(spans.begin(), spans.end(), [](auto& a, auto& b) { return a.first.y0 < b.first.y0; });
+            for (uint32_t i = f.at + f.others, solids = i + f.solids, e = solids + f.hazards; i < e; i++) {
+                auto& o = w.objects[w.nearby[i]];
+                float const dx = laterBy(w, f, o.x, o.lastX, ahead * kColumn), dy = laterBy(w, f, o.y, o.lastY, ahead * kColumn);
+                if (opens(w, i)) continue;
+                auto const span = spanOf(w, o, w.rects[i], x0 - dx, x1 - dx);
+                if (!span) continue;
+                moves |= o.x != o.lastX || o.y != o.lastY;
+                spans.push_back({span->first + dy, span->second + dy, (o.y - o.lastY) * w.per(), i >= solids});
+            }
+            if (seen[c] && !moves) { seen[c] = 2; continue; } // still the same
+            seen[c] = ahead ? 1 : 2;
+            all[c].clear();
+            std::sort(spans.begin(), spans.end(), [](auto& a, auto& b) { return a.y0 < b.y0; });
+            int const when = static_cast<int>(&f - frames->data());
             for (size_t i = 1, top = 0; i < spans.size(); i++) {
-                if (float const room = spans[i].first.y0 - spans[top].first.y1; room > .5f && room < 45) all[c].push_back({spans[top].first.y1, spans[i].first.y0, {spans[top].second, spans[i].second}});
-                if (spans[i].first.y1 > spans[top].first.y1) top = i;
+                auto &under = spans[top], &over = spans[i];
+                if (float const room = over.y0 - under.y1; room > .5f && room < 45) all[c].push_back({under.y1, over.y0, {under.deadly, over.deadly}, (under.moves + over.moves) / 2, when});
+                if (over.y1 > under.y1) top = i;
             }
         }
         return all;
     }
+    Strips strips;
     Gaps gaps;
     // Between slopes the free height changes faster than the player is high, so no gap of a whole column shows it: how it is at every single unit.
-    // shortcut: slopes that move are taken where they are when someone gets there, until a level has a moving tunnel
     struct Tunnel {
         float lo, hi, slant[2]; // 1 / cos of a slopes angle, 0 = a block or spike
         float pulls[2]; // from so far away: in front of a rising ceiling or a falling floor a wave gets snapped to it, and dies
@@ -308,7 +381,7 @@ public:
         float at(Player const& p, float part) const { return lo + side(p, 0) + room(p) * part; }
     };
     using Tunnels = std::vector<std::vector<Tunnel>>; // by unit
-    static Tunnels findTunnels(World const& w) {
+    static Tunnels findTunnels(World const& w, Strips const& strips) {
         struct Span {
             float y0, y1, top, bottom; // the last two = slant
             bool rises = false;
@@ -318,25 +391,32 @@ public:
         };
         Tunnels all;
         if (std::none_of(w.objects.begin(), w.objects.end(), [](auto& o) { return o.type == Slope; })) return all;
-        all.resize(static_cast<size_t>(std::clamp(w.end, 0.f, 1e6f)) + 2);
-        std::vector<bool> seen(all.size());
+        all.resize(static_cast<size_t>(std::clamp(strips.end, 0.f, 1e6f)) + 2);
+        std::vector<uint8_t> seen(all.size()); // see findGaps()
         std::vector<Span> spans;
         for (auto frames : {&w.frames, &w.second}) for (auto& f : *frames) for (int ahead = 0; ahead < 8; ahead++) {
-            int const c = static_cast<int>(f.x) + ahead;
-            if (c < 0 || c >= static_cast<int>(all.size()) || seen[c]) continue;
-            seen[c] = true;
-            float const x = static_cast<float>(c);
+            float const strip = strips.at(static_cast<int>(&f - frames->data()));
+            int const c = static_cast<int>(f.x + strip) + ahead;
+            if (c < 0 || c >= static_cast<int>(all.size()) || seen[c] == 2 || (seen[c] && ahead)) continue;
+            float const x = static_cast<float>(c) - strip, away = std::max(0.f, x - f.x);
             spans.clear();
-            bool any = false;
+            bool any = false, moves = false;
             for (uint32_t i = f.at, solids = i + f.others, e = solids + f.solids + f.hazards; i < e; i++) {
                 auto& r = w.rects[i];
-                if (i >= solids) { if (r.x0 - 2 < x && x < r.x1 + 2 && !opens(w, i)) spans.push_back({r.y0, r.y1, 0, 0}); continue; }
                 auto& o = w.objects[w.nearby[i]];
-                if (o.type != Slope || o.box.x0 > x || o.box.x1 < x) continue;
-                float const y = static_cast<float>(slopeAt(o, x)), slant = std::hypot(o.box.x1 - o.box.x0, o.box.y1 - o.box.y0) / (o.box.x1 - o.box.x0);
-                any = true;
-                spans.push_back(o.top() ? Span{y, o.box.y1, 0, slant, o.is(Uphill)} : Span{o.box.y0, y, slant, 0, o.is(Uphill)});
+                float const dx = laterBy(w, f, o.x, o.lastX, away), dy = laterBy(w, f, o.y, o.lastY, away), there = x - dx; // it comes to us
+                if (i >= solids) {
+                    if (r.x0 - 2 < there && there < r.x1 + 2 && !opens(w, i)) if (auto const span = spanOf(w, o, r, there - 2, there + 2)) spans.push_back({span->first + dy, span->second + dy, 0, 0}), moves |= dx || dy;
+                    continue;
+                }
+                if (o.type != Slope || o.box.x0 > there || o.box.x1 < there) continue;
+                float const y = static_cast<float>(slopeAt(o, there)) + dy, slant = std::hypot(o.box.x1 - o.box.x0, o.box.y1 - o.box.y0) / (o.box.x1 - o.box.x0);
+                any = true, moves |= o.x != o.lastX || o.y != o.lastY;
+                spans.push_back(o.top() ? Span{y, o.box.y1 + dy, 0, slant, o.is(Uphill)} : Span{o.box.y0 + dy, y, slant, 0, o.is(Uphill)});
             }
+            if (seen[c] && !moves) { seen[c] = 2; continue; }
+            seen[c] = ahead ? 1 : 2;
+            all[c].clear();
             if (!any) continue;
             std::sort(spans.begin(), spans.end(), [](auto& a, auto& b) { return a.from() < b.from(); });
             for (size_t i = 1, top = 0; i < spans.size(); i++) {
@@ -349,9 +429,9 @@ public:
     }
     Tunnels tunnels;
     // The height to be at to go through the tunnel that the player is in, or into the next one it can reach. `part` of the room is below it. < 0 = there is none
-    float along(Player const& p, float part, float ahead = 0) const {
+    float along(Player const& p, float part, float ahead, float strip) const {
         if (tunnels.empty() || !p.flies() || p.left) return -1;
-        float const x = p.x + ahead;
+        float const x = p.x + ahead + strip;
         for (int c = static_cast<int>(x), i = 0; i < 60 && c + i + 1 < static_cast<int>(tunnels.size()); i++) {
             Tunnel const* found = nullptr;
             float closest = 3 + i * 2.2f;
@@ -372,12 +452,13 @@ public:
         std::vector<Hull> all(gaps.size());
         std::vector<bool> seen(all.size());
         for (auto frames : {&w->frames, &w->second}) for (auto& f : *frames) for (int ahead : {0, 3}) {
-            int const c = static_cast<int>(f.x / kColumn) + ahead;
+            float const strip = strips.at(static_cast<int>(&f - frames->data()));
+            int const c = static_cast<int>((f.x + strip) / kColumn) + ahead;
             if (c < 0 || c >= static_cast<int>(all.size()) || seen[c]) continue;
             seen[c] = true;
-            float const x0 = c * kColumn, x1 = x0 + kColumn;
+            float const x0 = c * kColumn - strip, x1 = x0 + kColumn;
             bool any = !gaps[c].empty();
-            for (size_t i = static_cast<size_t>(x0); i < std::min(static_cast<size_t>(x1), tunnels.size()); i++) any |= !tunnels[i].empty();
+            for (size_t i = static_cast<size_t>(x0 + strip); i < std::min(static_cast<size_t>(x1 + strip), tunnels.size()); i++) any |= !tunnels[i].empty();
             if (!any) continue;
             for (uint32_t i = f.at, solids = i + f.others, e = solids + f.solids + f.hazards; i < e; i++) if (auto& o = w->objects[w->nearby[i]]; i >= solids || o.type == Slope) if (auto& r = i >= solids ? w->rects[i] : o.box /* its rect is bigger */; r.x1 > x0 && r.x0 < x1)
                 all[c].lo = std::min(all[c].lo, r.y0), all[c].hi = std::max(all[c].hi, r.y1);
@@ -386,8 +467,8 @@ public:
     }
     std::vector<Hull> hulls;
     static constexpr int kOut = 16; // columns, so long somebody can be out there
-    bool outside(Player const& p) const {
-        int const c = static_cast<int>(p.x / kColumn);
+    bool outside(Player const& p, float strip = 0) const {
+        int const c = static_cast<int>((p.x + strip) / kColumn);
         if ((p.mode != Wave && !p.dashing) || c < kOut || c >= static_cast<int>(hulls.size())) return false; // the others are often meant to fly in the open
         bool over = true, under = true;
         for (int i = c - kOut; i <= c; i++) over &= hulls[i].lo < hulls[i].hi && p.y > hulls[i].hi, under &= hulls[i].lo < hulls[i].hi && p.y < hulls[i].lo;
@@ -457,13 +538,13 @@ private:
     bool blocked(State const& was, State const& s, int only) const {
         auto& p = s.p[0];
         if (only <= 0 && s.frame == w->beat.frame && !s.part) {
-            float const off = (p.x - w->frames[s.frame].x) / static_cast<float>(p.speed * speedOf(p.speed).x * w->frames[s.frame].dt) - w->beat.part;
+            float const off = (p.x - w->frames[s.frame].x) / static_cast<float>(p.speed * speedOf(p.speed).x * w->dtOf(w->frames[s.frame])) - w->beat.part;
             if (!(w->beat.good >> (static_cast<int>(std::lround(off * 8)) & 7) & 1)) return true;
         }
         for (auto& shut : w->shuts) if (only < 0 || only == shut.player)
             if (int const t = shut.player && !w->second.empty() ? s.frame2 : s.frame; t >= shut.frame && t < shut.frame + shut.frames && shut.player <= s.dual && std::abs(s.p[shut.player].y - shut.y) < 30) return true;
         if (float const h = p.wide * .5f; only <= 0) for (auto& spot : w->spots)
-            if (float const x = (spot.x0 + spot.x1) * .5f; was.p[0].x < x && p.x >= x && std::none_of(w->spots.begin(), w->spots.end(), [&](auto& o) { // one of those above each other is enough
+            if (float const x = (spot.x0 + spot.x1) * .5f; was.p[0].x < x && p.x >= x && p.x < x + 60 /* further is a teleport or a turn */ && !(w->turns && w->frames[std::clamp(s.frame, 0, w->ticks() - 1)].sideways) && std::none_of(w->spots.begin(), w->spots.end(), [&](auto& o) { // one of those above each other is enough
                 return std::abs((o.x0 + o.x1) * .5f - x) < 15 && o.touches({p.x - h, p.y - h, p.x + h, p.y + h}); })) return true;
         for (auto& mine : w->mines) if (only < 0 || only == mine.player)
             if (auto& p = s.p[mine.player]; std::abs(mine.frame - (mine.player && !w->second.empty() ? s.frame2 : s.frame)) < 3 && std::abs(mine.x - p.x) < 5 && std::abs(mine.y - p.y) < 2 && std::abs(mine.vy - p.vy) < 1.5) return true;
@@ -500,7 +581,7 @@ private:
             for (auto& a : now) {
                 bool const both = w->two && a.s.dual;
                 int const again[2] = {both ? can(a.s, 0) : std::max(can(a.s, 0), can(a.s, 1)), both ? can(a.s, 1) : 0};
-                size_t const aims[2] = {w->sub > 1 ? goals(a.s.p[0], true).n : 0, w->sub > 1 && both ? goals(a.s.p[1], true).n : 0};
+                size_t const aims[2] = {w->sub > 1 ? goals(a.s, 0, true).n : 0, w->sub > 1 && both ? goals(a.s, 1, true).n : 0};
                 for (int all = 0; all < (w->sub > 1 || again[0] > 3 || again[1] > 3 ? 256 : again[1] > 1 ? 64 : again[0] > 1 ? 32 : again[1] ? 16 : again[0] ? 8 : both ? 4 : 2); all++) {
                     auto const way = static_cast<uint8_t>(all);
                     if ((!both && way & 0b10101010) || (only == 0 && way & 0b10101010) || (only == 1 && way & 0b01010101)) continue;
@@ -678,7 +759,7 @@ private:
             float goal = !again && !same ? how.goal : now < theirs.size() ? theirs[now] : kHold;
             if (same && goal < 0 && (s.p[0].down != s.p[1].down || std::abs(s.p[0].y - s.p[1].y) > 1)) goal = s.p[0].y;
             float const aim = goal;
-            if (goal <= kAlong) if (goal = along(s.p[k], goal == kAlong ? .5f : goal == kAlong - 1 ? .2f : .8f); goal < 0) goal = s.p[k].y;
+            if (goal <= kAlong) if (goal = along(s.p[k], goal == kAlong ? .5f : goal == kAlong - 1 ? .2f : .8f, 0, stripOf(s, k)); goal < 0) goal = s.p[k].y;
             uint8_t hold = at < other.size() ? other[at] & ~mine : 0;
             if (goal >= 0) hold = steer(s, k, goal, hold, k, ticks); // alone, thats twice as fast
             else if (again) hold |= at < old.ticks.size() ? old.ticks[at] & mine : 0;
@@ -761,7 +842,7 @@ private:
         return at;
     }
     bool allowed(int k, State const& was, State const& s) const {
-        return !blocked(was, s, k ? -1 : 0) && !misses(k, was, s) && !outside(s.p[k]) && !(picky && !k && !was.dual && s.dual && stillborn(s));
+        return !blocked(was, s, k ? -1 : 0) && !misses(k, was, s) && !outside(s.p[k], stripOf(s, k)) && !(picky && !k && !was.dual && s.dual && stillborn(s));
     }
     Flown glide(int k, std::vector<uint8_t> const& other, Plan const& old, bool patient, int step, int until, std::atomic<bool>& enough) {
         using Clock = std::chrono::steady_clock;
@@ -799,7 +880,7 @@ private:
                 best = front = at, back = 32, grew = Clock::now();
                 if (float const x0 = first.p[0].x, x = x0 + (k * (w->end - x0) + p.x - x0) / 2; x > furthest) furthest = x; // each player is one half
             }
-            auto const behind = goals(p);
+            auto const behind = goals(*next.s, k);
             all.push_back(std::move(next));
             if (auto const [it, isNew] = fronts.try_emplace(all[at].kind, at, behind); isNew || all[at].frame > all[it->second.at].frame) {
                 if (front == it->second.at) front = at;
@@ -834,7 +915,7 @@ private:
                 int const door = doorAt(k, all[front].x);
                 size_t const way = random() % 7; // or all the way up or down, or to any height: around a block there is not always a gap
                 float const half = all[i].s->p[k].wide * .5f - 2;
-                float const goal = random() % 3 == 0 && along(all[i].s->p[k], .5f) >= 0 ? kAlong - static_cast<float>(random() % 3) : flip ? std::clamp(all[i].y, flip->y0 - half, flip->y1 + half) : door >= 0 ? doors[door].y : way < std::min<size_t>(4, behind.n) ? behind.y[way] : way == 5 ? 0 : way == 6 ? 1e4f : std::max(0.f, all[i].y + static_cast<float>(random() % 201) - 100);
+                float const goal = random() % 3 == 0 && along(all[i].s->p[k], .5f, 0, stripOf(*all[i].s, k)) >= 0 ? kAlong - static_cast<float>(random() % 3) : flip ? std::clamp(all[i].y, flip->y0 - half, flip->y1 + half) : door >= 0 ? doors[door].y : way < std::min<size_t>(4, behind.n) ? behind.y[way] : way == 5 ? 0 : way == 6 ? 1e4f : std::max(0.f, all[i].y + static_cast<float>(random() % 201) - 100);
                 for (deepest = all[i].frame, dived = Clock::now(); !stopping && !enough;) {
                     Way to{std::make_unique<State>(*all[i].s), goal, i, all[i].frame + step, 0};
                     bool const lives = fly(*to.s, k, onlyAt(k, all[i].frame), to, all[i].frame, step, other, old, nullptr) && allowed(k, *all[i].s, *to.s);
@@ -909,11 +990,11 @@ private:
             std::vector<std::pair<float, uint8_t>> ways; // the last one is tried first
             for (uint8_t way : {4, 5, 1, 0}) if (way < 4 || Sim::canAgain(me)) ways.push_back({kHold, way});
             if (me.mode == Spider) ways.push_back({kHold, kLanded});
-            auto gs = goals(me);
+            auto gs = goals(*s, k);
             std::sort(gs.y.begin(), gs.y.begin() + gs.n, [&](float a, float b) { return std::abs(a - me.y) > std::abs(b - me.y); });
             for (size_t g = 0; g < gs.n; g++) if (gs.y[g] >= 0) ways.push_back({gs.y[g], 0}); // below 0 has a meaning
             ways.push_back({all[i].goal >= 0 ? all[i].goal : me.y, 0}); // or stays there: aiming at the next gap already can push it against this one
-            if (along(me, .5f) >= 0) for (float way : {2.f, 1.f, 0.f}) ways.push_back({kAlong - way, 0});
+            if (along(me, .5f, 0, stripOf(*s, k)) >= 0) for (float way : {2.f, 1.f, 0.f}) ways.push_back({kAlong - way, 0});
             if (i == join || all[i].goal == kSame) ways.push_back({kSame, 0});
             else if (static_cast<size_t>(all[i].frame) * w->sub < old.ticks.size() && !all[i].tried) ways.push_back({kOld, 0});
             std::array<std::vector<Way>, 2> next; // those with room, and those that almost touch something: only when there is nothing else
@@ -1640,9 +1721,9 @@ private:
 inline World resampled(World const& w, int from, int until, double ratio, int sub = 1) {
     World r;
     r.sub = sub;
-    r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.spots = w.spots, r.ends = w.ends;
+    r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.slides = w.slides, r.spots = w.spots, r.ends = w.ends;
     r.sectionX = w.sectionX, r.sectionY = w.sectionY, r.ceiling = w.ceiling, r.end = w.end, r.turns = w.turns;
-    r.fixGravity = w.fixGravity, r.circles = w.circles, r.noSqueeze = w.noSqueeze, r.unlinked = w.unlinked, r.legacyRobot = w.legacyRobot;
+    r.fixGravity = w.fixGravity, r.circles = w.circles, r.noSqueeze = w.noSqueeze, r.unlinked = w.unlinked, r.legacyRobot = w.legacyRobot, r.exact = w.exact, r.steps = w.steps;
     r.impulseFix = w.impulseFix, r.two = w.two, r.turnSync = w.turnSync;
     std::unordered_map<uint64_t, uint32_t> have; // by where it was in `w` and if it moves: only in the first part of a tick
     auto copy = [&](std::vector<Frame> const& in, std::vector<Frame>& to) {
@@ -1707,14 +1788,16 @@ inline double turnSpeed(Player const& q) { return q.mode == Wave ? q.speed * spe
 // The rate that the gaps of a whole level need, 0 = the usual ones are fine for nearly all of it. `flight` = the players on their way through, by tick.
 // A few single ones can be decoration, those get measured when it is stuck there
 inline double rateOfLevel(World const& w, std::map<int, State> const& flight) {
-    auto const gaps = Solver::findGaps(w);
-    auto const tunnels = Solver::findTunnels(w);
+    auto const strips = stripsOf(w);
+    auto const gaps = Solver::findGaps(w, strips);
+    auto const tunnels = Solver::findTunnels(w, strips);
     std::vector<double> needs;
     for (auto& [t, s] : flight) {
         double most = 0;
         for (int k = 0; k < 1 + s.dual; k++) {
             auto& q = s.p[k];
-            int const c = static_cast<int>(q.x / Solver::kColumn), x = static_cast<int>(q.x);
+            float const at = q.x + strips.at(t / w.sub);
+            int const c = static_cast<int>(at / Solver::kColumn), x = static_cast<int>(at);
             if (c >= 0 && c < static_cast<int>(gaps.size())) for (auto& gap : gaps[c]) if (float const room = gap.room(q); room > 1e-4f && gap.steered(q)) most = std::max(most, turnSpeed(q) / room);
             if (q.flies() && x >= 0 && x < static_cast<int>(tunnels.size())) for (auto& tunnel : tunnels[x]) if (float const room = tunnel.room(q); room > .05f) most = std::max(most, turnSpeed(q) / room);
         }
@@ -1729,13 +1812,16 @@ inline double rateOfLevel(World const& w, std::map<int, State> const& flight) {
 // `wall` = how the players are at the wall, they may change their mode on the way there
 inline double rateOfGaps(World const& w, State const& s, int until, State const& wall) {
     double most = 0;
-    auto const gaps = Solver::findGaps(w);
-    auto const tunnels = Solver::findTunnels(w);
+    auto const strips = stripsOf(w);
+    auto const gaps = Solver::findGaps(w, strips);
+    auto const tunnels = Solver::findTunnels(w, strips);
     for (auto& q : wall.p) if (&q == wall.p || wall.dual) {
         double const speed = turnSpeed(q);
-        for (int c = static_cast<int>(w.frames[s.frame].x / Solver::kColumn), e = static_cast<int>(w.frames[std::min(until, w.ticks() - 1)].x / Solver::kColumn); c <= e && c < static_cast<int>(gaps.size()); c++)
+        int const last = std::min(until, w.ticks() - 1);
+        float const from = w.frames[s.frame].x + strips.at(s.frame), to = w.frames[last].x + strips.at(last);
+        for (int c = static_cast<int>(from / Solver::kColumn), e = static_cast<int>(to / Solver::kColumn); c <= e && c < static_cast<int>(gaps.size()); c++)
             if (c >= 0) for (auto& gap : gaps[c]) if (float const room = gap.room(q); room > 1e-4f && gap.steered(q)) most = std::max(most, speed / room);
-        if (q.flies()) for (int x = static_cast<int>(w.frames[s.frame].x), e = static_cast<int>(w.frames[std::min(until, w.ticks() - 1)].x); x <= e && x < static_cast<int>(tunnels.size()); x++)
+        if (q.flies()) for (int x = static_cast<int>(from), e = static_cast<int>(to); x <= e && x < static_cast<int>(tunnels.size()); x++)
             if (x >= 0) for (auto& tunnel : tunnels[x]) if (float const room = tunnel.room(q); room > .05f) most = std::max(most, speed / room);
     }
     return most;
@@ -1831,10 +1917,10 @@ inline int offbeat(World const& w, State const& s, int until, double tps, Solver
 
 // Is there a place in the next `ahead` units that a player does not fit into, on any way there? No rate helps then.
 // Follows everything that is connected to where the player is, no matter how fast it would have to be. Blocks only stop the core, the rest of the player gets pushed out.
-// shortcut: turned, round and moving-along things do not count, and it ends at the first portal. until someone builds a gap out of those
+// shortcut: things that move with a player do not count, and it ends at the first portal. until someone builds a gap out of those
 struct Small { float x = 0, room = 0, size = 0; Mode mode = Cube; };
 inline std::optional<Small> tooSmall(World const& w, State const& s, float ahead) {
-    constexpr uint32_t kUnsure = Passable | Turned | FollowsX | FollowsY | Ends;
+    constexpr uint32_t kUnsure = Passable | FollowsX | FollowsY | Ends | Slides | Appears;
     for (int k = 0; k < 1 + s.dual; k++) {
         auto& p = s.p[k];
         auto& frames = w.seenBy(k);
@@ -1859,11 +1945,23 @@ inline std::optional<Small> tooSmall(World const& w, State const& s, float ahead
             for (uint32_t i = solids; i < end; i++) {
                 auto& r = w.rects[i];
                 auto& o = w.objects[w.nearby[i]];
-                if (r.x0 > f.x || r.x1 < f.x || o.flags & kUnsure || o.radius > 0 || (o.type != Solid && o.type != Hazard)) continue;
+                if (o.flags & kUnsure || (o.type != Solid && o.type != Hazard && o.type != MovingHazard)) continue;
+                if (o.radius > 0) { // how the game does it: a corner is in there, or with the other rule the middle is that close
+                    float const off = std::abs(o.x - f.x), closest = w.circles ? off : std::min(std::abs(o.x - f.x - half), std::abs(o.x - f.x + half)), reach = w.circles ? o.radius + half : o.radius;
+                    if (closest >= reach) continue;
+                    float const high = std::sqrt(reach * reach - closest * closest) + (w.circles ? 0 : half);
+                    walls.push_back({o.y - high + half, o.y + high - half}), blocked.push_back({o.y - high, o.y + high});
+                    continue;
+                }
+                if (r.x0 > f.x || r.x1 < f.x) continue;
+                if (o.is(Turned)) {
+                    if (auto const span = spanOf(w, o, r, f.x, f.x)) walls.push_back(*span), blocked.push_back({span->first - (o.type == Solid ? core : half), span->second + (o.type == Solid ? core : half)});
+                    continue;
+                }
                 float const more = o.type == Solid ? core : half;
                 walls.push_back({r.y0, r.y1}), blocked.push_back({r.y0 - more, r.y1 + more});
             }
-            for (auto& [y0, y1] : at) y0 -= 40 * f.dt * w.sub, y1 += 40 * f.dt * w.sub; // faster than anybody gets
+            for (auto& [y0, y1] : at) y0 -= 40 * f.dt * w.per(), y1 += 40 * f.dt * w.per(); // faster than anybody gets
             auto free = [&](Spans& taken, Spans const& of) { // what is left of those
                 std::sort(taken.begin(), taken.end());
                 Spans out;

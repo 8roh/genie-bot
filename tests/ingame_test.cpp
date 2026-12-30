@@ -25,6 +25,8 @@
 #include <random>
 #include <Psapi.h>
 
+#include <shlobj.h>
+
 using namespace geode::prelude;
 using namespace genie;
 
@@ -180,7 +182,7 @@ static void showMenu() { // through the real keybind, one tab every 2 seconds
         KeyboardInputData d(KEY_F8, KeyboardInputData::Action::Press, {0, 0}, 0, {});
         KeyboardInputEvent(KEY_F8).send(d);
     }
-    genie::openTab = intArg("tab", static_cast<int>(elapsed() / 2) % 6);
+    genie::openTab = intArg("tab", static_cast<int>(elapsed() / 2) % 7);
 }
 
 // --geode:genie.bot.click: uses the menu's own buttons, as a player would.
@@ -196,6 +198,20 @@ static CCMenuItem* findItem(CCNode* in, std::string const& caption) {
     }
     return nullptr;
 }
+// what Windows does when somebody drops a copy of that file onto the game
+static void dropFile(std::filesystem::path const& from, char const* name) {
+    auto const file = Mod::get()->getSaveDir() / name;
+    std::error_code ec;
+    if (!std::filesystem::copy_file(from, file, std::filesystem::copy_options::overwrite_existing, ec)) std::ofstream(file) << "GDR nonsense";
+    auto const path = file.wstring();
+    auto const size = sizeof(DROPFILES) + (path.size() + 2) * sizeof(wchar_t);
+    auto const memory = GlobalAlloc(GHND, size);
+    auto const to = static_cast<DROPFILES*>(GlobalLock(memory));
+    to->pFiles = sizeof(DROPFILES), to->fWide = TRUE;
+    std::memcpy(to + 1, path.c_str(), path.size() * sizeof(wchar_t));
+    GlobalUnlock(memory);
+    PostMessageW(WindowFromDC(wglGetCurrentDC()), WM_DROPFILES, reinterpret_cast<WPARAM>(memory), 0);
+}
 static CCNode* menuNode() { return CCScene::get()->getChildByID("menu"_spr); }
 static void clickStep(PlayLayer* pl) {
     static int frames = 0, step = 0;
@@ -203,7 +219,7 @@ static void clickStep(PlayLayer* pl) {
     if (!step) {
         s_start = std::chrono::steady_clock::now();
         std::error_code ec;
-        for (auto end : {".gdr.json", ".gdr"}) std::filesystem::remove(macroDir() / fmt::format("Stereo Madness{}", end), ec); // of an earlier test
+        for (auto end : {".gdr2", ".gdr.json", ".gdr"}) std::filesystem::remove(macroDir() / fmt::format("Stereo Madness{}", end), ec); // of an earlier test
     }
     auto key = [] {
         KeyboardInputData d(KEY_F8, KeyboardInputData::Action::Press, {0, 0}, 0, {});
@@ -214,13 +230,22 @@ static void clickStep(PlayLayer* pl) {
         if (!item || !item->isEnabled()) finish(fmt::format("FAIL: no button {}", caption));
         item->activate();
     };
+    auto press = [&](char const* id) { // those without a caption
+        auto at = CCScene::get()->getChildByIDRecursive(id);
+        auto item = at ? typeinfo_cast<CCMenuItem*>(at->getParent()) : nullptr;
+        if (!item) return finish(fmt::format("FAIL: no {}", id));
+        item->activate();
+    };
+    auto color = [](char const* key) { return Mod::get()->getSettingValue<ccColor3B>(key); };
+    static ccColor3B s_was = color("menu-back");
+    auto saved = [] { return std::ranges::any_of(std::array{".gdr2", ".gdr", ".gdr.json"}, [](auto end) { return std::filesystem::exists(macroDir() / fmt::format("Stereo Madness{}", end)); }); };
     auto check = [&](bool ok, char const* what) {
         if (!ok) finish(fmt::format("FAIL: {} (step {}, mode {}, paused {}, tick {})", what, step, static_cast<int>(g.mode), pl->m_isPaused, g.frame));
         report(fmt::format("ok: {}", what));
     };
     std::vector<std::function<void()>> const steps{
-        key, [&] { check(menuNode() && pl->m_isPaused, "the key opens the menu and pauses"); click("Auto Bot"); },
-        [&] { click("Start Auto Bot"); }, [] {},
+        key, [&] { check(menuNode() && pl->m_isPaused, "the key opens the menu and pauses"); click("Pathfinder"); },
+        [&] { click("Start Pathfinder"); }, [] {},
         [&] { check(!menuNode() && !pl->m_isPaused && g.mode == Mode::Auto && (autoStats.tries > 0 || g.frame > 0), "Start closes the menu and searches"); },
         key, [&] { check(menuNode() && !pl->m_isPaused, "the search goes on behind the menu"); click("Stop"); },
         [&] { check(g.mode == Mode::Off, "Stop"); click("Bot"); },
@@ -230,12 +255,21 @@ static void clickStep(PlayLayer* pl) {
         [&] { check(g.macro.inputs.size() == 3, "the editor adds inputs"); click("Jump"); },
         [&] { check(std::ranges::count(g.macro.inputs, 2, &Input::button) == 1, "the editor changes a button"); click("Bot"); },
         [&] { click("Save"); },
-        [&] { check(std::filesystem::exists(macroDir() / "Stereo Madness.gdr.json"), "Save"); click("Stereo Madness"); },
-        [&] { check(g.macro.inputs.size() == 3, "a saved macro loads"); click(".gdr.json"); },
-        [&] { click("Save"); },
-        [&] { check(std::filesystem::exists(macroDir() / "Stereo Madness.gdr"), "Save as .gdr"); click(".gdr"); },
+        [&] { check(saved(), "Save"); std::error_code ec; std::filesystem::copy_file(macroDir() / "Stereo Madness.gdr2", macroDir() / "zz put here.gdr2", std::filesystem::copy_options::overwrite_existing, ec); }, [] {},
+        [&] { check(findItem(CCScene::get(), "zz put here"), "a file in the folder shows up"); dropFile(macroDir() / "Stereo Madness.gdr2", "zz dropped.gdr2"); }, [] {},
+        [&] { check(findItem(CCScene::get(), "zz dropped") && g.macro.inputs.size() == 3, "a dropped one too, the macro stays"); dropFile("nothing", "zz broken.gdr2"); }, [] {},
+        [&] {
+            check(!std::filesystem::exists(macroDir() / "zz broken.gdr2"), "a broken one does not");
+            std::error_code ec;
+            for (auto name : {"zz put here.gdr2", "zz dropped.gdr2"}) std::filesystem::remove(macroDir() / name, ec);
+        }, [] {},
+        [&] { check(!findItem(CCScene::get(), "zz dropped"), "and gone again"); },
         [&] { openSettingsPopup(Mod::get(), false); }, [] {},
         [&] { for (auto c : CCArrayExt<CCNode*>(CCScene::get()->getChildren())) if (auto p = typeinfo_cast<Popup*>(c); p && c != menuNode()) { p->removeFromParent(); break; } },
+        [&] { click("Settings"); }, [] { Mod::get()->setSettingValue<bool>("rain", true); }, [] {}, [] { Mod::get()->setSettingValue<bool>("rain", false); }, [&] { press("next"); }, [] {},
+        [&] { auto back = typeinfo_cast<CCNodeRGBA*>(CCScene::get()->getChildByIDRecursive("back"_spr)); check(menuNode() && color("menu-back") != s_was && back && back->getColor() == color("menu-back"), "another theme, all of the menu has it"); s_was = color("menu-back"); press("back"); }, [] {},
+        [&] { check(menuNode() && color("menu-back") != s_was, "and back"); press("menu-back"); }, [] {},
+        [&] { for (auto c : CCArrayExt<CCNode*>(CCScene::get()->getChildren())) if (auto p = typeinfo_cast<ColorPickPopup*>(c)) { p->removeFromParent(); s_was = {}; break; } check(s_was == ccColor3B{}, "the color picker opens"); },
         key, [&] { check(!menuNode() && pl->m_isPaused, "the key closes the menu"); }, [] {},
     };
     if (step == static_cast<int>(steps.size())) finish("PASS: menu");
@@ -454,6 +488,7 @@ struct $modify(MenuLayer) {
                 level->m_levelName = "selftest";
                 level->m_songID = intArg("song", 0);
                 level->m_levelString = file::readString(std::filesystem::path(*file)).unwrapOr("");
+                if (std::string(level->m_levelString).find("kA22,1") != std::string::npos) level->m_levelLength = 5; // platformer
                 level->retain();
             }
             CCDirector::get()->replaceScene(PlayLayer::scene(level, false, false));

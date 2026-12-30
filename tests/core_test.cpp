@@ -1,6 +1,7 @@
 #include "../src/core.hpp"
 #include "../src/gdr2.hpp"
 #include "../src/solve.hpp"
+#include "../src/walk.hpp"
 #include <cstdio>
 #include <cstdlib>
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -440,32 +441,32 @@ static void diagonal() {
 }
 
 // A wave goes up or down 1.3 units in every tick, so at some heights a tight gap can not be reached at 240.
+static double least(float at, float room) {
+    sim::World w;
+    w.objects.resize(3), w.end = 1000;
+    w.heights.assign(12, {300});
+    for (int i : {1, 2}) {
+        auto& o = w.objects[i];
+        float const y = i == 1 ? at - 5 - room / 2 - 300 : at + 5 + room / 2 + 300;
+        o.id = i, o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = o.lastY = 300, o.box = {199, y - 300, 201, y + 300};
+    }
+    w.nearby = {1, 2}, w.rects = {w.objects[1].box, w.objects[2].box}, w.ids = {1, 2};
+    for (int t = 0; t < 300; t++) w.frames.push_back({.hazards = 2, .x = t * 1.2983f});
+    sim::State s;
+    s.freeCamera = true;
+    s.p[0].mode = sim::Wave, s.p[0].y = 300, s.p[0].speed = .9f;
+    auto const twice = sim::resampled(w, 10, 110, 2.5);
+    CHECK(twice.ticks() == 250 && std::abs(twice.frames[5].x - w.frames[12].x) < .01f && std::abs(twice.frames[7].dt - .1f) < 1e-5f);
+    std::atomic<bool> const stop = false;
+    double const exact = sim::leastTps(w, s, 250, 240, room < 1 ? 1e6 : 960, {.threads = 2, .width = 64}, stop, &s, 250);
+    if (room >= 1) { // the quick look says 960 when that is enough, and then the lowest one for the whole level
+        double const rough = sim::leastTps(w, s, 250, 240, 960, {.threads = 2, .width = 64}, stop, &s, 250, nullptr, true);
+        CHECK(exact > 240 ? rough == 960 : rough == exact || rough == 960); // it does not try 240 for as long
+        if (exact > 240) { double const whole = sim::lowestTps(w, s, 240, 240, 960, 1e6, {.threads = 2, .width = 64}, stop); CHECK(whole > 240 && whole < 700); }
+    }
+    return exact;
+}
 static void rate() {
-    auto least = [](float at, float room) {
-        sim::World w;
-        w.objects.resize(3), w.end = 1000;
-        w.heights.assign(12, {300});
-        for (int i : {1, 2}) {
-            auto& o = w.objects[i];
-            float const y = i == 1 ? at - 5 - room / 2 - 300 : at + 5 + room / 2 + 300;
-            o.id = i, o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = o.lastY = 300, o.box = {199, y - 300, 201, y + 300};
-        }
-        w.nearby = {1, 2}, w.rects = {w.objects[1].box, w.objects[2].box}, w.ids = {1, 2};
-        for (int t = 0; t < 300; t++) w.frames.push_back({.hazards = 2, .x = t * 1.2983f});
-        sim::State s;
-        s.freeCamera = true;
-        s.p[0].mode = sim::Wave, s.p[0].y = 300, s.p[0].speed = .9f;
-        auto const twice = sim::resampled(w, 10, 110, 2.5);
-        CHECK(twice.ticks() == 250 && std::abs(twice.frames[5].x - w.frames[12].x) < .01f && std::abs(twice.frames[7].dt - .1f) < 1e-5f);
-        std::atomic<bool> const stop = false;
-        double const exact = sim::leastTps(w, s, 250, 240, room < 1 ? 1e6 : 960, {.threads = 2, .width = 64}, stop, &s, 250);
-        if (room >= 1) { // the quick look says 960 when that is enough, and then the lowest one for the whole level
-            double const rough = sim::leastTps(w, s, 250, 240, 960, {.threads = 2, .width = 64}, stop, &s, 250, nullptr, true);
-            CHECK(exact > 240 ? rough == 960 : rough == exact || rough == 960); // it does not try 240 for as long
-            if (exact > 240) { double const whole = sim::lowestTps(w, s, 240, 240, 960, 1e6, {.threads = 2, .width = 64}, stop); CHECK(whole > 240 && whole < 700); }
-        }
-        return exact;
-    };
     CHECK(least(300, 20) == 240);
     double low = 1e9, high = 0;
     for (float at : {300.f, 300.6f, 301.3f, 301.9f}) { double const tps = least(at, 2); low = std::min(low, tps), high = std::max(high, tps); }
@@ -491,6 +492,8 @@ static void rate() {
     std::printf("held in a gap: x %.0f, %.1fM ticks\n", held.reached(), held.ticks() / 1e6);
     CHECK(held.result() == sim::Solver::Solved);
     held.stop();
+}
+static void waves() {
     // two waves, each of them has a gap with .1 units of room in its lane. solved one after the other, and both live when they fly together
     auto two = std::make_shared<sim::World>();
     two->objects.resize(5), two->end = 1000, two->two = true;
@@ -610,6 +613,8 @@ static void rate() {
     double const whole = sim::rateOfLevel(narrow, flight);
     std::printf("whole level: %.0f tps\n", whole);
     CHECK(whole > 960 && whole < 20000);
+}
+static void tiny() {
     // a small spider upside down under a block: its movement gets lost in the rounding, so it only lands in every 8th tick. measured in the game
     sim::World roof;
     roof.objects.resize(2), roof.end = 1000, roof.heights.assign(12, {300});
@@ -625,9 +630,9 @@ static void rate() {
     std::vector<int> stood;
     for (int t = 0; t < 400; t++) if (sim::Sim(under, hangs).tick(0); hung.vy == 0) stood.push_back(t);
     CHECK(!hangs.dead && stood.size() > 40 && stood[30] - stood[29] == 8 && stood[31] - stood[30] == 8);
-    double const tiny = least(300.6f, .05f); // way over what the search can try tick by tick
-    std::printf("tiny gap: %.0f tps\n", tiny);
-    CHECK(tiny > 2000 && tiny < 60000);
+    double const tps = least(300.6f, .05f); // way over what the search can try tick by tick
+    std::printf("tiny gap: %.0f tps\n", tps);
+    CHECK(tps > 2000 && tps < 60000);
 }
 
 // A spike in the way that only goes away after a click on an orb long before.
@@ -691,6 +696,50 @@ static void gate() {
     while (solver.result() == sim::Solver::Running) std::this_thread::yield();
     solver.stop();
     CHECK(solver.result() == sim::Solver::Solved && !fly(solver.route()).dead);
+
+    // a key that counts twice for one door and is not enough for the next one, which takes three. and a block that only comes with it
+    {
+        auto v = *w;
+        v.gates = {{.need = 2, .orbs = 1, .also = 2}, {.need = 3, .orbs = 1}};
+        v.objects[1].type = sim::Switch, v.objects[1].special = 2;
+        auto one = s;
+        for (int t = 0; t < 639 && !one.dead; t++) sim::Sim(v, one).tick(0);
+        CHECK(!one.dead && one.clicks[0][0] == 2 && one.clicks[0][1] == 2);
+        CHECK(v.feeds(v.objects[1], 1) && v.ahead(1)[100] == 1 && !v.feeds(v.objects[2], 0));
+        v.objects[2].gate = 2;
+        for (uint32_t come : {0u, static_cast<uint32_t>(sim::Appears)}) {
+            v.objects[2].flags = come, one = s;
+            bool sealed = false;
+            for (int t = 0; t < 639 && !one.dead; t++) { sim::Sim sim(v, one); sim.tick(0), sealed |= sim.sealed != 0; }
+            CHECK(one.dead == !come);
+            // a spike that only comes with the clicks is not what is in the way, a missing platform may be
+            CHECK(sealed == (!come || sim::kindOf(v.objects[2].type) != 2));
+        }
+    }
+
+    // doors that take a while: one that is only gone half a second after the click, and one that slides away
+    {
+        for (int t : {1, 4, 9, 18}) CHECK(sim::eased(t, 2, 0) == 0 && sim::eased(t, 2, 1) == 1);
+        CHECK(sim::eased(0, 1, .3) == .3 && std::abs(sim::eased(1, 2, .25) - .125) < 1e-9 && std::abs(sim::eased(3, 2, .25) - .5) < 1e-9);
+        auto v = *w;
+        v.gates = {{.need = 1, .orbs = 1, .timer = 1, .delay = .5f}};
+        v.objects[1].type = sim::Switch, v.objects[1].box = {185, 90, 215, 120};
+        v.objects[2].flags = sim::Extended;
+        auto fly = [&](float x) { v.objects[2].box = {x, 0, x + 20, 9999}, v.rects[1] = v.objects[2].box; auto one = s; for (int t = 0; t < 400 && !one.dead; t++) sim::Sim(v, one).tick(0); return one; };
+        CHECK(fly(310).dead && !fly(345).dead); // 155 units later
+        v.gates[0].by = 100; // too late for anybody
+        CHECK(fly(345).dead);
+        v.gates[0].by = 1e9f, v.gates[0].delay = 0;
+        v.slides = {{.gate = 1, .y = 200, .takes = 1}};
+        auto& door = v.objects[2];
+        door.gate = 0, door.slide = 1, door.flags = sim::Slides | sim::Extended;
+        v.nearby.push_back(2), v.rects.push_back({}), v.ids.push_back(2);
+        for (auto& f : v.frames) f.followAt = 2, f.follow = 1;
+        auto slide = [&](float x) { door.box = {x, 100, x + 20, 300}, v.rects[1] = v.rects[2] = door.box; auto one = s; for (int t = 0; t < 500 && !one.dead; t++) sim::Sim(v, one).tick(0); return one; };
+        CHECK(slide(200).dead && !slide(260).dead && slide(260).since[0] > 0); // it has to be 20 units higher, thats 31 units later
+        v.objects[1].box = {585, 90, 615, 120}, v.rects[0] = v.objects[1].box;
+        CHECK(slide(260).dead);
+    }
 
     // the gameplay gets rotated: goes on up from the same spot, and the speed forwards is the one to the side now
     {
@@ -841,27 +890,136 @@ static void triggers() {
     s = start();
     for (int t = 0; t < 4; t++) sim::Sim(w, s).tick(0);
     CHECK(s.p[0].y == 200 && std::abs(s.p[0].x - 4 * 1.2983f) < .01f);
+    w.more.push_back({.toY = 50, .relative = true, .keepX = true}); // and another one in the same tick
+    w.more[0].next = static_cast<int>(w.more.size());
+    s = start();
+    for (int t = 0; t < 4; t++) sim::Sim(w, s).tick(0);
+    CHECK(s.p[0].y == 250);
 }
 
-int main() {
-    files();
-    path();
-    solve();
-    trap();
-    lanes();
-    linked();
-    elsewhere();
-    bounce();
-    triggers();
-    mirrored();
-    rules();
-    cleanup();
-    green();
-    diagonal();
-    rate();
-    beats();
-    gate();
-    above();
+// 2.1 does 4 physics steps in a tick and does not round the speed
+static void old() {
+    auto fall = [](int steps, bool exact, int ticks) {
+        sim::World w;
+        w.steps = steps, w.exact = exact;
+        for (int t = 0; t < 60; t++) w.frames.push_back({.dt = .0625f, .x = t * .3246f});
+        sim::State s;
+        s.p[0].y = 300;
+        for (int t = 0; t < ticks; t++) sim::Sim(w, s).tick(0);
+        return s.p[0];
+    };
+    CHECK(fall(4, true, 5).vy == fall(1, true, 20).vy && std::abs(fall(4, true, 5).y - fall(1, true, 20).y) < 1e-4f);
+    auto const rough = fall(4, false, 5).vy, exact = fall(4, true, 5).vy;
+    CHECK(exact < 0 && std::abs(rough * 1000 - std::round(rough * 1000)) < 1e-6 && std::abs(rough - exact) > 1e-9);
+}
+
+// platformer: the way goes around walls and through teleports, and the explorer leaves a room whose door needs a key from the other side
+static void walking() {
+    walk::Flow f;
+    f.size(0, 90, 900, 600);
+    f.fill(-1e6f, -1e6f, 1e6f, 90, 0);
+    f.fill(300, 90, 330, 400, 0);
+    f.solve({{600, 105}});
+    CHECK(f.from(105, 105) > 20 && f.from(105, 105) < 40 && f.from(615, 105) < 2 && f.way(105, 105) == 1 && f.way(765, 105) == -1);
+    f.link(75, 105, 585, 105);
+    f.solve({{600, 105}});
+    CHECK(f.from(105, 105) < 5 && f.way(165, 105) == -1);
+
+    struct At { int x = 0; bool key = false; };
+    std::mt19937 rng(3);
+    walk::Walker<At> w;
+    bool out = false;
+    auto save = [&](At p, int t) { if (auto s = w.reach(p.x + 100 + p.key * 1000, p.x + 100, (p.x + 100) / 5 + p.key * 1000, p.key, static_cast<float>(60 - p.x), t)) *s = p; };
+    save({}, 0);
+    for (int n = 0; n < 20000 && !out; n++) {
+        auto p = w.pick(rng).state;
+        walk::Legs l;
+        for (int t = 1; t < 60 && !out; t++) {
+            l.next(rng, t, 1, false, false, .1);
+            if (p.x + l.dir > (p.key ? 60 : 30) || p.x + l.dir < -40) break; // the door
+            p.x += l.dir, p.key |= p.x == -40, out = p.x == 60;
+            save(p, t);
+        }
+    }
+    CHECK(out);
+    w.max = 200;
+    for (int i = 0; i < 5000; i++) w.reach(5000 + i, 5000 + i, 0, 0, 10, i), w.pick(rng);
+    CHECK(w.cells.size() <= 200 && !w.cells[0].state.x);
+}
+
+// core_test [part parts]: only every `parts`th of them, to run them at the same time
+// tight gaps between saws, turned spikes, things that move, and where the gameplay is sideways: the guides have to know them
+static void shapes() {
+    enum Kind { Saws, Diamonds, Moving, Turned, Count };
+    for (int kind = 0; kind < Count; kind++) {
+        sim::World w;
+        w.objects.resize(1), w.end = 1000, w.heights.assign(12, {300});
+        float const room = .2f, half = 5, reach = 30, up = kind == Moving ? .05f : 0; // units per tick
+        auto put = [&](float y, float last) {
+            auto& o = w.objects.emplace_back();
+            o.id = y < 300 ? 1 : 2, o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = y, o.lastY = last, o.box = {200 - reach, y - reach, 200 + reach, y + reach};
+            if (kind == Saws) o.radius = reach;
+            if (kind == Diamonds) {
+                o.flags |= sim::Turned, o.turned = static_cast<int>(w.boxes.size());
+                w.boxes.push_back(sim::Box::around(o.x, o.y, reach * 1.41421356f, reach * 1.41421356f, .78539816f));
+            }
+            w.nearby.push_back(static_cast<uint32_t>(w.objects.size() - 1)), w.rects.push_back(o.box), w.ids.push_back(o.id);
+        };
+        for (int t = 0; t < 300; t++) {
+            float const at = 300.4f + up * t, last = at - (t ? up : 0);
+            if (!t || up > 0) put(at - half - room / 2 - reach, last - half - room / 2 - reach), put(at + half + room / 2 + reach, last + half + room / 2 + reach);
+            w.frames.push_back({.at = static_cast<uint32_t>(w.nearby.size() - 2), .hazards = 2, .x = t * 1.2983f, .sideways = kind == Turned && t > 60});
+        }
+        w.turns = kind == Turned;
+        if (w.turns) for (int t = 0; t <= 60; t++) w.frames[t].x += 150; // the first part is at the same x, with nothing there
+        for (int t = 0; w.turns && t <= 60; t++) w.frames[t].hazards = 0;
+        auto const strips = sim::stripsOf(w);
+        auto const gaps = sim::Solver::findGaps(w, strips);
+        int const there = 154; // its the frame at x 200
+        auto& found = gaps.at(static_cast<size_t>((w.frames[there].x + strips.at(there)) / sim::Solver::kColumn));
+        sim::Player q;
+        q.mode = sim::Wave, q.wide = 10;
+        CHECK(found.size() == 1);
+        if (found.size() != 1) continue;
+        std::printf("gap %d: middle %.2f of %.2f, room %.2f\n", kind, found[0].middle(q), 300.4f + up * there, found[0].room(q));
+        CHECK(std::abs(found[0].room(q) - room) < .05f && std::abs(found[0].middle(q) + found[0].moves * (there - found[0].frame) - 300.4f - up * there) < .02f); // moves on while somebody is in that column
+        if (w.turns) CHECK(strips.at(30) + w.frames[30].x != strips.at(there) + w.frames[there].x && gaps.at(static_cast<size_t>((w.frames[38].x + strips.at(38)) / sim::Solver::kColumn)).empty());
+        // and somebody really gets through there
+        int const sub = sim::subOf(24000), from = w.turns ? 62 : 0;
+        sim::State s;
+        s.freeCamera = true;
+        s.p[0] = q, s.p[0].x = w.frames[from].x, s.p[0].y = 300 + up * from, s.p[0].speed = .9f;
+        if (kind == Saws || kind == Diamonds) { // no way through half of that
+            auto small = w;
+            for (auto& o : small.objects) if (o.id) { float const by = o.id == 1 ? 2.f : -2.f; o.y += by, o.lastY += by, o.box.y0 += by, o.box.y1 += by; if (o.turned >= 0) small.boxes[o.turned].move(0, by); }
+            for (size_t i = 0; i < small.nearby.size(); i++) small.rects[i] = small.objects[small.nearby[i]].box;
+            for (float y : {-5000.f, 5600.f}) { // and none around them
+                auto& o = small.objects.emplace_back();
+                o.id = static_cast<uint32_t>(small.objects.size()), o.type = sim::Hazard, o.flags = sim::Extended, o.x = o.lastX = 200, o.y = o.lastY = y, o.box = {100, y - 5270, 300, y + 5270};
+                small.nearby.push_back(static_cast<uint32_t>(small.objects.size() - 1)), small.rects.push_back(o.box), small.ids.push_back(o.id);
+            }
+            for (auto& f : small.frames) f.hazards = 4;
+            for (auto world : {&w, &small}) if (auto const it = sim::tooSmall(*world, s, 300)) std::printf("too small at %.1f: %.2f\n", it->x, it->room);
+            CHECK(!sim::tooSmall(w, s, 300));
+            CHECK(sim::tooSmall(small, s, 300).has_value());
+        }
+        sim::Solver solver(std::make_shared<sim::World const>(sim::resampled(w, from, 280, 24000. / sub / 240, sub)), [&] { auto x = s; x.frame = x.frame2 = 0; return x; }(), {.threads = 2, .width = 96, .many = true, .unit = 24000.f / sub / 240});
+        for (int i = 0; i < 4000 && solver.result() == sim::Solver::Running; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::printf("gap %d: x %.0f, %.1fM ticks\n", kind, solver.reached(), solver.ticks() / 1e6);
+        CHECK(solver.result() == sim::Solver::Solved);
+        solver.stop();
+    }
+}
+
+int main(int argc, char** argv) {
+    int const parts = argc > 2 ? std::atoi(argv[2]) : 1, part = argc > 2 ? std::atoi(argv[1]) : 0;
+    void (*const tests[])() = {rate, waves, tiny, shapes, old, walking, files, path, solve, trap, lanes, linked, elsewhere, bounce, triggers, mirrored, rules, cleanup, green, diagonal, beats, gate, above};
+    for (int i = 0; i < static_cast<int>(std::size(tests)); i++) if (i % parts == part) {
+        auto const began = std::chrono::steady_clock::now();
+        tests[i]();
+        if (auto const s = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); s > 5) std::printf("test %d took %.0f s\n", i, s);
+    }
+    if (part) return 0;
     Macro m;
     m.inputs = {{30, 1, false, true}, {10, 1, false, true}, {20, 1, false, false}, {30, 1, true, true}};
     m.sort();
