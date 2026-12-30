@@ -1,0 +1,9 @@
+2026-12-25 v0.1.0-dev-alpha (the one in the video)
+
+The version in the first video: https://www.youtube.com/watch?v=rUXVf83gNss
+Britney no sclears 22%, Nine Circles 23%. This is the very file that was installed then. It calls itself v0.1.0-alpha, the name with dev came later.
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: b816312402481b25a175ba6f6d83e0b0f939e8f0a7ff40df97cec26b1f41193c
+Source: recreated from the chat record

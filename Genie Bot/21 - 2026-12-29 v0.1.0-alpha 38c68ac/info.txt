@@ -1,0 +1,6 @@
+2026-12-29 v0.1.0-alpha 38c68ac
+
+Pathfinder solves two player levels lane by lane, much faster playback
+
+No built file of this one exists any more, only its source code.
+Source: commit 38c68ac of 8roh/genie-bot

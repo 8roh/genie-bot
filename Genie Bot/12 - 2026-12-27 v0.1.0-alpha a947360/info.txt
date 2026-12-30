@@ -1,0 +1,8 @@
+2026-12-27 v0.1.0-alpha a947360
+
+Pathfinder: further in huge levels, picks the TPS, path in the editor
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: c7c04e8554542b3db7842e16437896328aba07fde2583bc3ab24a257e80c2312
+Source: commit a947360 of 8roh/genie-bot

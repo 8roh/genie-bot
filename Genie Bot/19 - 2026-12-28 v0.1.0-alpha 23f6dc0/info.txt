@@ -1,0 +1,8 @@
+2026-12-28 v0.1.0-alpha 23f6dc0
+
+Pathfinder hovers in tiny gaps with every gamemode: orb spam between blocks and spikes
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: bd43c6587867d3da17c77e433cbaf4d4b0e1d1b33d264b1821f9296c39574c8f
+Source: commit 23f6dc0 of 8roh/genie-bot

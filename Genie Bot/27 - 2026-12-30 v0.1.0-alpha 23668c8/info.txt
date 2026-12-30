@@ -1,0 +1,8 @@
+2026-12-30 v0.1.0-alpha 23668c8
+
+Get past walls that only fit in some parts of a tick
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: c90eeada6c2232b90623d0f6c6f2ff78dc0f6b3f3545a6dd0d2b78af537b5d9c
+Source: commit 23668c8 of 8roh/genie-bot

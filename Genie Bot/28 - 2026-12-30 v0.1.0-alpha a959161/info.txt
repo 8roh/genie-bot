@@ -1,0 +1,8 @@
+2026-12-30 v0.1.0-alpha a959161
+
+Sideways gameplay, more real-game physics, and every orb a level asks for
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: e9b8db37f5f10b36dc8210be73c5ab983d33feffaeaa89e114dac81ce094c852
+Source: commit a959161 of 8roh/genie-bot

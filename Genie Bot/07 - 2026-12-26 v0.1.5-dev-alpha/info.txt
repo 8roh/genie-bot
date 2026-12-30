@@ -1,0 +1,9 @@
+2026-12-26 v0.1.5-dev-alpha
+
+Moving objects and more 2.2 mechanics. It calls itself v0.1.5-alpha, the name with dev came later.
+It may differ from the file of back then in a few lines.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v0.1.5-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: d0b572949e2f92a9bd9f2e5ccc2b01398336fd3db25640358120cc12d65c792f
+Source: recreated from the chat record

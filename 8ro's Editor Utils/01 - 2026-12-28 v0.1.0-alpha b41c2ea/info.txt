@@ -1,0 +1,6 @@
+2026-12-28 v0.1.0-alpha b41c2ea
+
+8ro's Editor Utils v0.1.0-alpha
+
+No built file of this one exists any more, only its source code.
+Source: commit b41c2ea of 8roh/editor-utils

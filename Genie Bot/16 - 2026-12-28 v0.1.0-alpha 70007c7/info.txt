@@ -1,0 +1,6 @@
+2026-12-28 v0.1.0-alpha 70007c7
+
+No TPS cap for the Pathfinder: aims at gaps with the full rate, measured up to a million TPS
+
+No built file of this one exists any more, only its source code.
+Source: commit 70007c7 of 8roh/genie-bot

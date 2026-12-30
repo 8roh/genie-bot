@@ -1,0 +1,6 @@
+2026-12-28 v0.2.0-alpha 82237cf
+
+Bundle the bot that looks for other routes
+
+No built file of this one exists any more, only its source code.
+Source: commit 82237cf of 8roh/genie

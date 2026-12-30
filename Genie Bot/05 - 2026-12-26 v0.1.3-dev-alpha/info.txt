@@ -1,0 +1,9 @@
+2026-12-26 v0.1.3-dev-alpha
+
+Better looking menu, harder levels. It calls itself v0.1.3-alpha, the name with dev came later.
+It may differ from the file of back then in a few lines.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v0.1.3-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: d42bc2cecad2a63cc12a21a9433b5ac81cc86df731e6080c5a1d969525b17f68
+Source: recreated from the chat record

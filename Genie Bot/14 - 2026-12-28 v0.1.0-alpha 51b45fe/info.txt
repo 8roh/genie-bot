@@ -1,0 +1,8 @@
+2026-12-28 v0.1.0-alpha 51b45fe
+
+Pathfinder looks for other routes when it is stuck, benchmark with 100 rooms
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 91d02e4a7ebe3f24ef5ac344df7750a4b448f92fbd10a754aa6bb19724a3675d
+Source: commit 51b45fe of 8roh/genie-bot

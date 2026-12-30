@@ -1,0 +1,8 @@
+2026-12-28 v0.1.0-alpha dc6e1e7
+
+Pathfinder for extreme two player levels: stacked orbs, pad tunnels, never forgets a used pad
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: e30ef56d389fdabb2fe12e6febe30927f86d049981eff1fb23cc7576c4d82481
+Source: commit dc6e1e7 of 8roh/genie-bot

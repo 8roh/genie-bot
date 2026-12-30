@@ -1,0 +1,8 @@
+2026-12-29 v0.1.0-alpha b6f83f5
+
+Follow tight slope tunnels in single player too
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 8982d9a61021bbde96afe5ae5baf9db64a4732e824f77b555a083366edca7fef
+Source: commit b6f83f5 of 8roh/genie-bot

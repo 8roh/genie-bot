@@ -1,0 +1,8 @@
+2026-12-29 v0.1.0-alpha 278a75f
+
+Find the TPS faster, drop useless clicks, say when a gap is too small
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: c8d333f005f5b542bd04b1f1e2f1417e976441e3703935dec2dc1e77c71d15f8
+Source: commit 278a75f of 8roh/genie-bot

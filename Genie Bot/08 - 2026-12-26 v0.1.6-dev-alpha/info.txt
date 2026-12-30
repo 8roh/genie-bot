@@ -1,0 +1,9 @@
+2026-12-26 v0.1.6-dev-alpha
+
+.gdr and .gdr.json export. It calls itself v0.1.6-alpha, the name with dev came later.
+It may differ from the file of back then in a few lines.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v0.1.6-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 5149f1f612596875d44babd8b467393301d4212e1789417d2177336ab1f2df78
+Source: recreated from the chat record

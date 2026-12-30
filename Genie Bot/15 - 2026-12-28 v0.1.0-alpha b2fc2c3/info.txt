@@ -1,0 +1,6 @@
+2026-12-28 v0.1.0-alpha b2fc2c3
+
+Pathfinder clicks more than twice in one frame and measures the lowest TPS a gap needs
+
+No built file of this one exists any more, only its source code.
+Source: commit b2fc2c3 of 8roh/genie-bot

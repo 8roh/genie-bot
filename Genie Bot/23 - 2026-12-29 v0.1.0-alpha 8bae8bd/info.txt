@@ -1,0 +1,8 @@
+2026-12-29 v0.1.0-alpha 8bae8bd
+
+Save .gdr2 with Mega Hack's frame numbers, find the TPS of a whole level
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: e8da56c31694b73ea1523fdf9f12b1caebd534f07e7406115e17acd9229be970
+Source: commit 8bae8bd of 8roh/genie-bot

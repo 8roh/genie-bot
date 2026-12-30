@@ -1,0 +1,8 @@
+2026-12-28 v0.1.0-alpha a3f9224
+
+Smooth camera shows both players in duals
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 6c224d1009027c319c5395beb88229f9c26d67cbdb696fec25cd464186bebc53
+Source: commit a3f9224 of 8roh/genie-bot

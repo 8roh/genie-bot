@@ -1,0 +1,6 @@
+2026-12-28 v0.2.0-alpha a2dc958
+
+Bundle the bot without a TPS cap, close the editor's pause menu before using a tool
+
+No built file of this one exists any more, only its source code.
+Source: commit a2dc958 of 8roh/genie

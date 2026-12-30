@@ -1,0 +1,8 @@
+2026-12-25 first build ever (called itself v1.0.0)
+
+The very first one that worked, 45 minutes before the one in the video.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v1.0.0, for GD 2.2081, Geode 5.11.2
+SHA-256: 09b43fda49a316cdeb0ba7d96c7fe93a758e73a259e6cba263fc2c94eb47700e
+Source: recreated from the chat record

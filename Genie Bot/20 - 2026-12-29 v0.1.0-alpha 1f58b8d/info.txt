@@ -1,0 +1,6 @@
+2026-12-29 v0.1.0-alpha 1f58b8d
+
+Playing orb spam macros no longer freezes, search that sticks to one gap as a test tool
+
+No built file of this one exists any more, only its source code.
+Source: commit 1f58b8d of 8roh/genie-bot

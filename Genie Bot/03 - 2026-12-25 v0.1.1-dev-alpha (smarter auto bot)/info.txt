@@ -1,0 +1,8 @@
+2026-12-25 v0.1.1-dev-alpha (smarter auto bot)
+
+The same day, after the video: it goes back and tries other paths when it is stuck. It still calls itself v0.1.0-alpha, the number was forgotten then.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 4023e5761b0a9d207168780f6bb07ebd386f90deb5b7f12b71bd3b0606fd2880
+Source: recreated from the chat record

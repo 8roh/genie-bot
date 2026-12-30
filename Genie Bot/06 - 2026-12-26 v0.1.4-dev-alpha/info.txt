@@ -1,0 +1,9 @@
+2026-12-26 v0.1.4-dev-alpha
+
+The first simulation of the game. It calls itself v0.1.4-alpha, the name with dev came later.
+It may differ from the file of back then in a few lines.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v0.1.4-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 8f710d96ddf8866fd1003d0ab944032b9b52ecdb8ff37725d3a583deef75be5c
+Source: recreated from the chat record

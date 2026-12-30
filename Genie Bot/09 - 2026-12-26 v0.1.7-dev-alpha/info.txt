@@ -1,0 +1,9 @@
+2026-12-26 v0.1.7-dev-alpha
+
+The last one before GitHub. It calls itself v0.1.7-alpha, the name with dev came later.
+It may differ from the file of back then in a few lines.
+
+File: genie.bot.geode (recreated: rebuilt from every code change recorded in the chat, not the file from back then)
+Version inside: v0.1.7-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 15b9ed86dd1e9b4b3a29e57cce46f3bad34413e52822f22b8457ca9c685038fe
+Source: recreated from the chat record

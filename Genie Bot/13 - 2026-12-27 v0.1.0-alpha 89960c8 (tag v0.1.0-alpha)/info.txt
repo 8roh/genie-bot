@@ -1,0 +1,8 @@
+2026-12-27 v0.1.0-alpha 89960c8 (tag v0.1.0-alpha)
+
+Survive objects at impossible positions
+
+File: genie.bot.geode (original file)
+Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
+SHA-256: 417f61dd968581ef5d12475ed1ec7d2515b106aa15e3c2e3d70845202bbf175d
+Source: commit 89960c8 of 8roh/genie-bot
