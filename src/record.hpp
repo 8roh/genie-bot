@@ -5,6 +5,7 @@
 #include "sim.hpp"
 #include <Geode/Geode.hpp>
 #include <Geode/binding/ForceBlockGameObject.hpp>
+#include <Geode/binding/RotateGameplayGameObject.hpp>
 #include <Geode/binding/RingObject.hpp>
 #include <Geode/binding/TeleportPortalObject.hpp>
 
@@ -42,6 +43,7 @@ public:
         layer = gl;
         bool wander = false; // may go somewhere that is not further on
         for (auto o : geode::cocos::CCArrayExt<GameObject*>(gl->m_objects)) {
+            wander |= o->m_objectID == 2900; // rotates the gameplay
             if (!touchable(o) || o == gl->m_anticheatSpike) continue;
             if (auto e = geode::cast::typeinfo_cast<EffectGameObject*>(o)) wander |= e->m_isReverse || (o->m_objectID != 747 && (o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb));
             if (o->m_hasExtendedCollision) extended.push_back(o);
@@ -77,6 +79,8 @@ public:
     void frame(float dt) {
         auto& gs = layer->m_gameState;
         sim::Frame f;
+        f.sideways = sideways();
+        if (f.sideways != (!w.frames.empty() && w.frames.back().sideways)) known.assign(known.size(), {}), w.turns = true; // everything is somewhere else now
         f.x = before[0];
         f.y = beforeY[0];
         f.locked = locked;
@@ -93,7 +97,7 @@ public:
         f.followAt = static_cast<uint32_t>(w.nearby.size());
         for (auto o : followers) if (auto const i = update(o, o->m_outerSectionIndex, o->m_middleSectionIndex); i && w.objects[i].flags & (sim::FollowsX | sim::FollowsY)) add(i), f.follow++;
         f.chase = chase;
-        float const x = layer->m_player1->getPositionX(), x2 = gs.m_isDualMode ? layer->m_player2->getPositionX() : x;
+        float const x = at(layer->m_player1).x, x2 = gs.m_isDualMode ? at(layer->m_player2).x : x;
         see(f, x, 0);
         if (w.two) {
             sim::Frame other = f;
@@ -169,9 +173,30 @@ public:
         }
     }
 
+    bool sideways() const { return layer->m_player1->m_isSideways; }
+    cocos2d::CCPoint at(cocos2d::CCPoint p) const { return sideways() ? cocos2d::CCPoint{p.y, p.x} : p; } // how the sim has it
+    cocos2d::CCPoint at(PlayerObject* p) const { return at(p->getPosition()); }
+    // the gameplay was rotated in this tick
+    void turn(RotateGameplayGameObject* o, bool was) {
+        if (w.frames.empty() || o->m_channelOnly) return;
+        for (int i = 0; i < 1 + layer->m_gameState.m_isDualMode; i++) {
+            auto p = i ? layer->m_player2 : layer->m_player1;
+            sim::More m;
+            m.turn = sim::Rotates | (p->m_isSideways ? sim::Sideways : 0) | (p->m_isGoingLeft ? sim::TurnsLeft : 0) | (p->m_isUpsideDown ? sim::TurnsDown : 0) | (!o->m_editVelocity ? 0 : o->m_overrideVelocity ? sim::SetsSpeed : sim::EditsSpeed) | (o->m_dontSlide ? sim::Stands : 0);
+            m.forceY = o->m_velocityModY;
+            if (was != p->m_isSideways) m.turn |= sim::Back;
+            else if (int const other = w.frames.back().jump[i]; other > 0 && w.more[other - 1].turn) { // changes nothing, the speed is that of the first one
+                auto const& first = w.more[other - 1];
+                m.turn = static_cast<uint8_t>((m.turn & (sim::Rotates | sim::Sideways | sim::TurnsLeft | sim::TurnsDown)) | (first.turn & (sim::EditsSpeed | sim::SetsSpeed | sim::Stands | sim::Back))), m.forceY = first.forceY;
+            }
+            w.more.push_back(m);
+            w.frames.back().jump[i] = static_cast<int32_t>(w.more.size()); // shortcut: a teleport in the same tick gets lost, until a level has both
+            if (!w.second.empty()) w.second.back().jump[i] = w.frames.back().jump[i];
+        }
+    }
     void jump(TeleportPortalObject* t, int player) { // a trigger does this, after the tick was already recorded
         sim::More m;
-        if (w.frames.empty() || !teleport(t, t->getRealPosition(), m)) return;
+        if (w.frames.empty() || !teleport(t, at(t->getRealPosition()), m)) return;
         w.more.push_back(m);
         w.frames.back().jump[player] = static_cast<int32_t>(w.more.size());
         if (!w.second.empty()) w.second.back().jump[player] = w.frames.back().jump[player];
@@ -280,8 +305,10 @@ public:
         for (auto& l : now) l.clear();
         auto& all = layer->m_nonEffectObjects;
         auto section = [&](float v) { return static_cast<int>(std::floor(v * layer->m_sectionXFactor)); };
-        for (int c = std::max(0, section(x - side) - 1); c <= section(x + side) + 1 && c < static_cast<int>(all.size()); c++) if (all[c])
-            for (size_t r = 0; r < all[c]->size(); r++) if (auto list = (*all[c])[r]) {
+        bool const up = sideways();
+        float const from = up ? layer->m_player1->getPositionX() - 1500 : x - side, to = up ? from + 3000 : x + side; // shortcut: nobody is further away from the walls sideways, until a level is wider
+        for (int c = std::max(0, section(from) - 1); c <= section(to) + 1 && c < static_cast<int>(all.size()); c++) if (all[c])
+            for (size_t r = up ? std::max(0, static_cast<int>(std::floor((x - side) * layer->m_sectionYFactor)) - 1) : 0; r < all[c]->size() && !(up && r > (x + side) * layer->m_sectionYFactor + 1); r++) if (auto list = (*all[c])[r]) {
                 int const n = (*layer->m_nonEffectObjectsSizes[c])[r];
                 for (int i = 0; i < n; i++) take((*list)[i], x, c, static_cast<int>(r));
             }
@@ -322,8 +349,9 @@ public:
 
     void been(sim::State& s, float x) const {
         auto& all = layer->m_nonEffectObjects;
-        int const at = static_cast<int>(x * layer->m_sectionXFactor);
-        for (int c = std::max(0, at - 2); c <= at + 2 && c < static_cast<int>(all.size()); c++) if (all[c])
+        bool const up = sideways();
+        int const at = static_cast<int>((up ? layer->m_player1->getPositionX() : x) * layer->m_sectionXFactor), wide = up ? 15 : 2;
+        for (int c = std::max(0, at - wide); c <= at + wide && c < static_cast<int>(all.size()); c++) if (all[c])
             for (size_t r = 0; r < all[c]->size(); r++) if (auto list = (*all[c])[r])
                 for (int i = 0, n = (*layer->m_nonEffectObjectsSizes[c])[r]; i < n; i++) {
                     auto o = (*list)[i];
@@ -331,15 +359,15 @@ public:
                     auto e = geode::cast::typeinfo_cast<EnhancedGameObject*>(o);
                     if (!e) continue;
                     auto const& b = o->getObjectRect();
-                    if (b.getMaxX() < x - 20 || b.getMinX() > x + 40) continue;
+                    if (up ? b.getMaxY() < x - 20 || b.getMinY() > x + 40 : b.getMaxX() < x - 20 || b.getMinX() > x + 40) continue;
                     for (int k = 0; k < 2; k++) if (k ? e->m_activatedByPlayer2 : e->m_activatedByPlayer1) {
-                        if (auto const rank = ranks[o->m_uniqueID]) { s.been[k].move(w.ends, s.p[k].x), s.been[k].set(rank - 1); continue; }
+                        if (auto const rank = ranks[o->m_uniqueID]) { s.been[k].move(w.ends, up ? s.p[k].y : s.p[k].x), s.been[k].set(rank - 1); continue; }
                         s.used[s.usedAt] = o->m_uniqueID | (k && o->m_objectType != GameObjectType::Modifier ? 1u << 30 : 0);
-                        s.usedTo[s.usedAt] = b.getMaxX();
+                        s.usedTo[s.usedAt] = up ? b.getMaxY() : b.getMaxX();
                         s.usedAt = static_cast<uint8_t>((s.usedAt + 1) % s.used.size());
                         // multi activate ones only work again after you left them
                         float const half = s.p[k].side() * .5f, y = s.p[k].y;
-                        bool const inside = std::abs(b.getMidX() - s.p[k].x) < half + b.size.width * .5f && std::abs(b.getMidY() - y) < half + b.size.height * .5f;
+                        bool const inside = std::abs((up ? b.getMidY() : b.getMidX()) - s.p[k].x) < half + (up ? b.size.height : b.size.width) * .5f && std::abs((up ? b.getMidX() : b.getMidY()) - y) < half + (up ? b.size.width : b.size.height) * .5f;
                         if (auto free = std::find(s.kept.begin(), s.kept.end(), 0u); inside && free != s.kept.end()) *free = s.used[(s.usedAt + s.used.size() - 1) % s.used.size()];
                     }
                 }
@@ -348,7 +376,7 @@ public:
 private:
     static constexpr float kSide = 75;
     float side = kSide; // how far to look right now
-    struct Known { uint32_t at = 0; int tick = 0; bool fixed = false, chases = false; int8_t withX = 0, withY = 0; /* for how many ticks (up to 3) it has moved like the first player */ };
+    struct Known { uint32_t at = 0; int tick = 0; bool fixed = false, chases = false; int8_t withX = 0, withY = 0; /* for how many ticks (up to 3) it has moved like the first player */ float wide = 1, tall = 1; /* scale */ };
     std::vector<Known> known;
     std::vector<uint32_t> ranks; // of World::ends, by unique id
     std::vector<GameObject*> extended, followers;
@@ -381,6 +409,7 @@ private:
 
     // how it looks right now, and its number in World. 0 = its gone
     uint32_t update(GameObject* o, int c, int r) {
+        if (sideways()) std::swap(c, r);
         bool const avoid = avoids(o);
         auto const gate = gated.empty() ? gated.end() : gated.find(o);
         bool const lane = gate != gated.end() && w.gates[gate->second - 1].lane, trigger = lane && o->m_objectID == 1049;
@@ -390,9 +419,10 @@ private:
         if ((!k.fixed || !k.at) && !(k.at && k.tick == tick)) {
             bool const open = gate != gated.end() && (lane || o->m_objectType == GameObjectType::Hazard) && counted(items[gate->second - 1]) >= w.gates[gate->second - 1].need; // another way may not have opened it
             if ((o->m_isGroupDisabled && !open) || (o->m_isDisabled && !trigger)) { k.tick = k.withX = k.withY = 0; return 0; }
-            auto const real = o->getRealPosition();
+            auto const real = at(o->getRealPosition());
+            float const angle = sideways() ? -90 - o->getRotation() : o->getRotation();
             sim::Object* old = k.at ? &w.objects[k.at] : nullptr;
-            float lastX = real.x, lastY = real.y, lastAngle = o->getRotation();
+            float lastX = real.x, lastY = real.y, lastAngle = angle;
             if (old && k.tick == tick - 1) lastX = old->x, lastY = old->y, lastAngle = old->angle;
             if (old && k.tick == tick - 1) { // does it move just like the first player?
                 auto along = [&](int8_t& n, float d, float player, bool sure) {
@@ -417,7 +447,8 @@ private:
             }
             k.tick = tick;
             k.fixed = !o->m_groupCount;
-            if (!old || old->x != real.x || old->y != real.y || old->lastX != lastX || old->lastY != lastY || old->lastAngle != lastAngle || old->angle != o->getRotation() || old->col != c || old->row != r || (old->flags & (sim::FollowsX | sim::FollowsY | sim::FollowsSecond)) != follows || (old->is(sim::Ends) && w.more[old->more].toX < before[0] /* its back */)) {
+            bool const resized = (std::exchange(k.wide, o->m_scaleX) != o->m_scaleX) | (std::exchange(k.tall, o->m_scaleY) != o->m_scaleY); // a scale trigger
+            if (!old || resized || old->x != real.x || old->y != real.y || old->lastX != lastX || old->lastY != lastY || old->lastAngle != lastAngle || old->angle != angle || old->col != c || old->row != r || (old->flags & (sim::FollowsX | sim::FollowsY | sim::FollowsSecond)) != follows || (old->is(sim::Ends) && w.more[old->more].toX < before[0] /* its back */)) {
                 auto s = capture(o, real);
                 if (avoid) s.type = sim::Hazard, s.radius = 0;
                 if (gate != gated.end()) s.gate = gate->second;
@@ -455,17 +486,19 @@ private:
         s.x = real.x, s.y = real.y;
         auto const& b = o->getObjectRect();
         s.box = {b.origin.x, b.origin.y, b.origin.x + b.size.width, b.origin.y + b.size.height};
-        s.angle = o->getRotation();
+        if (sideways()) std::swap(s.box.x0, s.box.y0), std::swap(s.box.x1, s.box.y1);
+        s.angle = sideways() ? -90 - o->getRotation() : o->getRotation();
         flag(o->m_isFlipX && (s.type == sim::DashOrb || s.type == sim::GravityDashOrb), Mirrored);
         if (o->m_objectRadius > 0) s.radius = o->m_objectRadius * std::max(o->m_scaleX, o->m_scaleY);
         if (o->m_objectType == GameObjectType::Slope) {
             s.slope = static_cast<uint8_t>(o->m_slopeDirection);
+            if (sideways() && s.slope < 8) s.slope = std::array<uint8_t, 8>{3, 1, 2, 0, 4, 5, 7, 6}[s.slope]; // solid at the bottom right and at the top left are swapped
             flag(o->m_slopeUphill, Uphill);
             flag(o->m_slopeIsHazard, Deadly);
         }
         if (o->m_shouldUseOuterOb) if (auto box = o->getOrientedBox()) {
             Box t;
-            for (int i = 0; i < 4; i++) t.x[i] = box->m_corners[i].x, t.y[i] = box->m_corners[i].y;
+            for (int i = 0; i < 4; i++) { auto const c = at(box->m_corners[i]); t.x[i] = c.x, t.y[i] = c.y; }
             t.finish();
             s.turned = static_cast<int>(w.boxes.size());
             w.boxes.push_back(t);
@@ -481,7 +514,7 @@ private:
         flag(e->m_cameraDisableGridSnap, NoGrid);
         if (auto ring = geode::cast::typeinfo_cast<RingObject*>(o)) flag(ring->m_claimTouch, Claims);
         More more;
-        more.startY = o->m_startPosition.y;
+        more.startY = at(o->m_startPosition).y;
         bool needed = false;
         switch (s.type) {
             case ShipPortal: case CubePortal: case BallPortal: case UfoPortal: case WavePortal: case RobotPortal: case SpiderPortal: case SwingPortal: case DualPortal: case SoloPortal: needed = true; break;
@@ -489,13 +522,17 @@ private:
             case Special: if (auto f = geode::cast::typeinfo_cast<ForceBlockGameObject*>(o)) {
                 needed = true;
                 more.key = f->m_forceID;
-                // shortcut: uses the strength in the middle for ones that get weaker with distance, do it per player if a level needs it
-                float const angle = ((o->m_isFlipY ? 180.f : 0.f) + 90 - s.angle) * .017453292f, strength = f->m_forceRange ? (f->m_minForce + f->m_maxForce) * .5f : f->m_force;
-                more.pushX = std::cos(angle) * strength, more.pushY = std::sin(angle) * strength;
+                float const angle = ((o->m_isFlipY ? 180.f : 0.f) + 90 - s.angle) * .017453292f; // `s.angle` is already swapped
+                more.pushX = std::cos(angle) * f->m_force, more.pushY = std::sin(angle) * f->m_force;
+                if ((more.force = f->m_forceRange || f->m_relativeForce)) {
+                    more.relative = f->m_relativeForce, more.angle = !more.relative ? angle : o->m_isFlipY ? 0 : 3.1415927f;
+                    more.redirectMin = f->m_forceRange ? f->m_minForce : f->m_force, more.redirectMax = f->m_forceRange ? f->m_maxForce : f->m_force;
+                    more.toX = std::max(1.f, s.radius > 0 ? s.radius : std::max(s.box.x1 - s.box.x0, s.box.y1 - s.box.y0) * .5f);
+                }
             }
             default: break;
         }
-        if (auto const it = ends.find(o); it != ends.end() && !needed) if (auto const x = it->second.lower_bound(before[0]); x != it->second.end()) needed = true, s.flags |= Ends, more.toX = *x;
+        if (auto const it = ends.find(o); it != ends.end() && !needed && !sideways()) if (auto const x = it->second.lower_bound(before[0]); x != it->second.end()) needed = true, s.flags |= Ends, more.toX = *x;
         if (needed) {
             s.more = static_cast<int>(w.more.size());
             w.more.push_back(more);
@@ -512,8 +549,8 @@ private:
         }
         if (!to) return false;
         if (t->m_objectID == 747) m.keepX = true, m.toY = real.y + up;
-        else { auto const at = to->getRealPosition(); m.toX = at.x, m.toY = at.y; }
-        m.keepX |= t->m_ignoreX, m.keepY |= t->m_ignoreY;
+        else { auto const there = at(to->getRealPosition()); m.toX = there.x, m.toY = there.y; }
+        m.keepX |= sideways() ? t->m_ignoreY : t->m_ignoreX, m.keepY |= sideways() ? t->m_ignoreX : t->m_ignoreY;
         if (t->m_saveOffset) m.relative = true, m.toX -= real.x, m.toY -= real.y;
         m.gravity = t->m_gravityMode;
         m.force = t->m_staticForceEnabled, m.forceY = t->m_staticForce, m.addForce = t->m_staticForceAdditive;
@@ -525,12 +562,14 @@ private:
     }
 
     static void player(sim::Player& s, PlayerObject* p, bool inside) {
-        auto const at = inside ? p->getPosition() : p->m_position; // m_position is only written at the end of an update
+        auto at = inside ? p->getPosition() : p->m_position; // m_position is only written at the end of an update
+        if (p->m_isSideways) std::swap(at.x, at.y);
         s.x = at.x, s.y = at.y;
         s.lastX = s.x, s.lastY = s.y;
         s.vy = p->m_yVelocity;
         s.angle = p->getRotation(), s.spin = p->m_isRotating || p->m_isBallRotating2 || p->m_isBallRotating ? p->m_rotationSpeed : 0;
         s.drawnX = p->m_shipRotation.x, s.drawnY = p->m_shipRotation.y;
+        if (p->m_isSideways) std::swap(s.drawnX, s.drawnY), s.angle = -s.angle, s.spin = -s.spin; // mirrored
         s.mode = p->m_isShip ? sim::Ship : p->m_isBall ? sim::Ball : p->m_isBird ? sim::Ufo : p->m_isDart ? sim::Wave : p->m_isRobot ? sim::Robot : p->m_isSpider ? sim::Spider : p->m_isSwing ? sim::Swing : sim::Cube;
         s.mini = p->m_vehicleSize != 1, s.down = p->m_isUpsideDown, s.left = p->m_isGoingLeft;
         s.ground = p->m_isOnGround, s.ground2 = p->m_isOnGround2, s.boosted = p->m_maybeIsBoosted, s.gravityOff = p->m_isAccelerating;

@@ -1,5 +1,10 @@
 # v0.1.0-alpha
 
+- **Sideways gameplay**: the Pathfinder knows what happens when a trigger rotates the gameplay, and finds its way up, down and back again. It beats Dash in under 6 minutes
+- Checked against the real game in 1900 rooms, every kind of orb, pad, portal, block and many triggers with all gamemodes. That fixed spiders that jump right before a block begins, upside down ufos that fly into breakable blocks, objects that a scale trigger makes bigger, and force circles that push less the further away you are
+- **Collects every orb a level asks for**: when something right in front of the end only opens after enough clicks, it plans for that from the start. That is how it beat Carmine Bullet, in about 15 minutes
+- A ball that falls out of the level no longer counts as the furthest it got
+- When one of two players is stuck in a dead lane, it finds out which one, and only closes that lane
 - **Finds the TPS faster**: at a wall it only asks whether 960 is enough, solves the level with that and then looks for the lowest rate for all of it. It used to measure every wall and start over each time
 - Stops and says why when the player does not fit through a gap, instead of trying higher and higher rates
 - **Tight slope tunnels in single player**: a wave follows them tick by tick, like it already did in levels for two. And it knows that slopes pull a wave in from one unit away

@@ -1,6 +1,6 @@
 # Genie
 
-**Alpha.** The Pathfinder beats main levels and many extreme demons, moving objects included, like Tidal Wave, Bloodlust and GRIEF. The hardest ones take minutes and a lot of memory. Ganja Wizard, Carmine Bullet and levels with sideways gameplay like Dash are still too much for it.
+**Alpha.** The Pathfinder beats main levels, Dash and its sideways parts included, and many extreme demons, moving objects included, like Tidal Wave, Bloodlust, GRIEF and Carmine Bullet. The hardest ones take minutes and a lot of memory. Ganja Wizard is still too much for it.
 
 A macro bot for SLL and ILL levels. Open the menu with **F8** or the button in the pause menu.
 

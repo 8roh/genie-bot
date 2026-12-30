@@ -140,6 +140,7 @@ struct Planner {
     std::array<int, 2> shape{};             // gamemode and size that the simulated players have now
     bool dual = false;                      // the branch being simulated has two players
     int split = 0;                          // 1: a second one appears, -1: it goes, -2: it takes the place of the first
+    bool rotates = false; // has sideways parts
     std::vector<float> triggers;            // gameplay triggers waiting here, only the real game can run those
     std::vector<GameObject*> targets;       // orbs, pads and portals by x, to highlight
     std::vector<GameObject*> doors[2];      // speed portals and all the others, by where they begin
@@ -193,6 +194,8 @@ struct Pilot {
     int closed = 0;      // block the lane that ends here, that many ticks before the wall. 0 = dont
     std::vector<sim::World::Shut> shuts; // where that led to the end
     int closings = 0;    // how many of those it tried at this wall
+    bool other = false;  // it works on a wall in the other lane now, so the dead one stays closed although it went further
+    int others = 0;      // how often it did that
     sim::World::Beat beat;   // the parts of a tick that get past the wall, see sim::offbeat
     int beaten = -1;         // walls up to this tick were asked for it
     int beatFrom = 0, beatBack = 0; // where it goes back to for that, and how far back it was before
@@ -231,6 +234,7 @@ struct Pilot {
     std::set<GameObject*> touched, visit, tried, oldAvoid, oldVisit; // by the last flight / on purpose / since it got further / before the last change
     float stuck = -1e9f, cut = 0;       // how far it got at best, and where the last changed one is
     std::array<bool, sim::kGates> must{};         // see sim::World::gates
+    bool guessed = false, sure = false;           // that the last gate of the level is one of those, and that it is not
 };
 
 struct AutoBot {
@@ -804,8 +808,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
 #endif
             if (a.pilot.phase == Pilot::Fly && a.pilot.lost < 0) pilotTick();
             else if (a.pilot.phase == Pilot::Fly && a.pilot.route.empty() && a.tape.w.two && g.frame % 32 == 0) a.pilot.scouted.emplace(g.frame, a.tape.state(true));
-            a.tape.before = {m_player1->getPositionX(), m_player2 ? m_player2->getPositionX() : 0};
-            a.tape.beforeY = {m_player1->getPositionY(), m_player2 ? m_player2->getPositionY() : 0};
+            for (int i : {0, 1}) if (auto p = i ? m_player2 : m_player1) { auto const at = a.tape.at(p); a.tape.before[i] = at.x, a.tape.beforeY[i] = at.y; }
             a.tape.locked = static_cast<uint8_t>(m_player1->m_controlsDisabled | (m_player2 && m_player2->m_controlsDisabled) << 1);
         }
         if (s_driving && s_subStep++ % g.substeps() == 0) onTick();
@@ -822,8 +825,25 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         return GJBaseGameLayer::checkCollisions(p, dt, ignoreDamage);
     }
 
+    void rotateGameplay(RotateGameplayGameObject* object) {
+        bool const was = m_player1->m_isSideways;
+        GJBaseGameLayer::rotateGameplay(object);
+        if (a.taping) a.tape.turn(object, was), a.scoutY = 0;
+    }
+
     // scouting: has to go through every portal no matter what, otherwise speed and triggers are wrong
     void followPortals() {
+        if (auto p = m_player1; p->m_isSideways) { // the same up or down
+            auto const at = p->getPosition();
+            if (!a.scoutY) a.scoutY = at.x;
+            if (std::abs(at.x - a.scoutY) > 250) p->setPosition({a.scoutY, at.y}), p->m_yVelocity = 0;
+            for (int k : {0, 1}) for (auto o : a.planner.doors[k]) if (float const dy = (o->getPositionY() - at.y) * (p->m_isGoingLeft ? -1 : 1); dy > 0 && dy < 20 && std::abs(o->getPositionX() - at.x) < 500 && !a.pilot.touched.contains(o)) {
+                if (static_cast<EnhancedGameObject*>(o)->m_activatedByPlayer1 || o->m_isGroupDisabled || o->m_isDisabled) continue;
+                p->setPosition({a.scoutY = o->getPositionX(), at.y});
+                return;
+            }
+            return;
+        }
         for (auto o : a.pilot.visit) if (auto const dx = o->getPositionX() - m_player1->getPositionX(); dx < 5 && dx > -10 && !a.pilot.touched.contains(o)) m_player1->setPosition({m_player1->getPositionX(), o->getPositionY()});
         auto p = m_player1;
         if (p->m_isGoingLeft && straight() && std::none_of(a.planner.triggers.begin(), a.planner.triggers.end(), [&](float x) { return std::abs(x - p->getPositionX()) < 60; })) {
@@ -838,6 +858,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             auto o = a.planner.doors[k][a.nextPortal[k]];
             if (o->getObjectRect().getMinX() > reach) break;
             a.nextPortal[k]++;
+            if (a.planner.rotates && std::abs(o->getPositionY() - p->getPositionY()) > 600) continue; // belongs to a sideways part
             if (static_cast<EnhancedGameObject*>(o)->m_activatedByPlayer1 || o->m_isGroupDisabled || o->m_isDisabled || o->getObjectRect().getMaxX() < p->getObjectRect().getMinX()) continue;
             CCPoint const to{p->getPositionX(), o->getPositionY()};
             p->setPosition(to);
@@ -911,6 +932,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         if (std::exchange(p.scanned, true)) return;
         for (auto o : CCArrayExt<GameObject*>(m_objects)) {
             if (o->m_objectType != GameObjectType::Decoration && planTouches(o) && !o->m_isHide) p.targets.push_back(o);
+            p.rotates |= o->m_objectID == 2900;
             auto e = typeinfo_cast<EffectGameObject*>(o);
             if (e && e->m_isTouchTriggered && e->m_isTrigger) p.switches.push_back(o);
             if (!e || e->m_isTouchTriggered || e->m_isSpawnTriggered) continue;
@@ -1722,12 +1744,12 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         int const t = g.frame, sub = a.tape.w.sub;
         if (t % sub && !a.died) return; // between two frames
         bool const over = t >= static_cast<int>(p.route.size()) + p.beyond;
-        auto const at = m_player1->getPosition();
-        auto other = [&](PlayerObject* player, int i) { auto const at = player->getPosition(); return std::abs(p.want[t][i] - at.x) > .05f || std::abs(p.want[t][i + 1] - at.y) > .05f; };
+        auto const at = a.tape.at(m_player1);
+        auto other = [&](PlayerObject* player, int i) { auto const at = a.tape.at(player); return std::abs(p.want[t][i] - at.x) > .05f || std::abs(p.want[t][i + 1] - at.y) > .05f; };
         p.second = false;
 #ifdef GENIE_SELFTEST
         if (static int told = -1; t < static_cast<int>(p.want.size()) && told != autoStats.tries) for (auto [player, i] : {std::pair{m_player1, 0}, {m_player2, 3}}) // where it begins to be different
-            if (player && (i == 0 || m_gameState.m_isDualMode)) if (float const y = player->getPositionY() - p.want[t][i + 1], x = player->getPositionX() - p.want[t][i]; std::abs(y) > .004f || std::abs(x) > .004f)
+            if (player && (i == 0 || m_gameState.m_isDualMode)) if (float const y = a.tape.at(player).y - p.want[t][i + 1], x = a.tape.at(player).x - p.want[t][i]; std::abs(y) > .004f || std::abs(x) > .004f)
                 log::info("pilot: player {} starts to be different at tick {}, x {:.3f} ({:+.4f}) y {:.4f} ({:+.4f})", i ? 2 : 1, t, player->getPositionX(), x, player->getPositionY(), y), told = autoStats.tries;
 #endif
         bool const off = t < static_cast<int>(p.want.size()) && (other(m_player1, 0) || (m_gameState.m_isDualMode && (p.second = other(m_player2, 3))));
@@ -1794,14 +1816,24 @@ struct $modify(GenieGame, GJBaseGameLayer) {
 #ifdef GENIE_SELFTEST
         if (auto must = Mod::get()->getLaunchArgument("must")) for (char c : *must) p.must[c - '0'] = true;
 #endif
+        if (!p.sure) for (int g = 0; g < static_cast<int>(p.world->gates.size()); g++) if (!p.must[g] && p.world->final(g)) {
+            p.must[g] = p.guessed = true;
+            log::info("pilot: gate {} is right in front of the end, so it takes {} clicks on {} orbs", g, p.world->gates[g].need, p.world->gates[g].orbs);
+        }
         for (int g = 0; g < static_cast<int>(p.world->gates.size()); g++) if (auto& gate = p.world->gates[g]; (gate.must = p.must[g])) { // back to where it can still be opened
             auto const ahead = p.world->ahead(g);
             while (it != p.real.begin() && it->second.clicks[0][g] + ahead[std::min<size_t>(it->first, ahead.size() - 1)] * gate.each() < gate.need) --it;
         }
         p.from = it->first;
         p.world->mines = p.mines;
-        if (p.back > 8 * g.tps) p.shuts.clear(); // they may be what is in the way
-        if (auto const at = std::prev(p.real.upper_bound(std::max(0, p.lost - p.closed))); p.closed) p.shuts = {{at->first / p.world->sub, at->second.p[0].y, std::max(1, static_cast<int>(g.tps / p.world->sub / 4))}};
+        if (p.back > 8 * g.tps && !p.other) p.shuts.clear(); // they may be what is in the way
+        if (auto const at = std::prev(p.real.upper_bound(std::max(0, p.lost - p.closed))); p.closed) {
+            auto s = std::prev(p.real.upper_bound(std::max(0, p.lost - static_cast<int>(g.tps) / 4)))->second; // the lane of whoever is stuck at the end. further away it is just luck
+            s.dead = false;
+            int const who = sim::whoEnds(*p.world, s, static_cast<int>(g.tps) / 2);
+            p.shuts = {{at->first / p.world->sub, at->second.p[who].y, std::max(1, static_cast<int>(g.tps / p.world->sub / 4)), who}};
+            log::info("pilot: closes the lane of player {} at tick {}, y {:.0f}", who + 1, at->first, at->second.p[who].y);
+        }
         p.world->shuts = p.shuts;
         p.world->beat = p.beat;
         bool const beats = p.beatBack > 0; // the old plans have the wrong one
@@ -2019,7 +2051,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
                     a.gold = a.path;
                     a.improved = true;
                 }
-                if (float const x = m_player1->getPositionX(); x > p.x) p.x = x, p.moved = g.frame;
+                if (float const x = m_player1->getPositionX(); x > p.x || m_player1->m_isSideways) p.x = std::max(p.x, x), p.moved = g.frame;
             } while (flying() && std::chrono::steady_clock::now() < end);
             p.flightSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
             if (flying()) return;
@@ -2193,7 +2225,17 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         p.beatTries = 0;
         bool const afresh = std::exchange(p.afresh, false), closed = p.closed > 0;
         p.closed = 0;
-        if (closed && result != sim::Solver::Solved) p.shuts.clear();
+        bool turned = false;
+        if (closed && result != sim::Solver::Solved && !p.shuts.empty() && lasted > p.from + 2 * g.tps && lasted + g.tps / 4 < p.shuts[0].frame * sub && p.others < 4) {
+            // they did not end where it is closed but before, so that is another lane with a wall of its own. now it is about that one
+            log::info("pilot: the other lane ends at tick {}, goes on there", lasted);
+            p.other = turned = true, p.others++;
+            p.best.clear(); // leads into the dead one
+            p.lost = p.furthest = p.flown = 0, p.rounds = 0, p.beaten = p.measured = p.gapped = -1;
+        }
+        else if (p.other && (result == sim::Solver::Solved || lasted > (p.shuts.empty() ? 0 : p.shuts[0].frame * sub) + 2 * g.tps)) p.other = false; // past the dead lane
+        else if (p.other && p.back >= 16 * g.tps) p.other = false, p.shuts.clear(), p.closedAt = 0; // nothing there either
+        else if (closed && result != sim::Solver::Solved) p.shuts.clear();
         p.hard |= result != sim::Solver::Solved;
         bool shut = false;
         if (result != sim::Solver::Solved) for (int g = 0; g < static_cast<int>(p.world->gates.size()); g++) if (p.solver->sealed(g)) {
@@ -2213,7 +2255,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
             for (auto hold : way) sim::Sim(*p.world, s).tick(hold), away |= s.place || s.place2;
             return away && p.looked.insert(std::hash<std::string_view>{}({reinterpret_cast<char const*>(way.data()), way.size()})).second;
         };
-        bool const look = result != sim::Solver::Solved && (nearer || strays());
+        bool const look = result != sim::Solver::Solved && (nearer || turned || strays());
         p.look = look;
         if (look) p.flown = lasted;
         else if (result != sim::Solver::Solved && (afresh || closed)) {
@@ -2231,6 +2273,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         }
         else if (result != sim::Solver::Solved) {
             if (!pilotSwitch(p.solver->reached())) {
+                if (p.cycles > 1 && std::exchange(p.guessed, false)) p.sure = true, p.must = {}; // maybe it is one of the orbs it cant get
                 if (!p.cycles++ && p.measured < std::numeric_limits<int>::max()) p.measured = -1; // now it may take longer
                 if (!p.narrow.empty()) {
                     autoStats.result = p.narrow;

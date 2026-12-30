@@ -27,6 +27,7 @@ static World load(char const* path, std::vector<State>& real) {
     w.sectionX = rest[0], w.sectionY = rest[1], w.ceiling = rest[2], w.end = rest[3];
     w.fixGravity = rest[4], w.circles = rest[5], w.noSqueeze = rest[6], w.unlinked = rest[7], w.legacyRobot = rest[8], w.impulseFix = rest[9], w.two = rest[10], w.turnSync = rest[11], w.columns = rest[12];
     get(in, w.gates), get(in, w.ends);
+    for (auto& f : w.frames) w.turns |= f.sideways;
     if (auto must = std::getenv("MUST")) for (; *must; must++) w.gates.at(*must - '0').must = true;
     // tapes from when it had just 4 gates: less at the end of each State
     uint64_t n = 0;

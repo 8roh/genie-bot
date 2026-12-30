@@ -278,6 +278,7 @@ public:
     using Gaps = std::vector<std::vector<Gap>>; // by column, up to 45 units high
     static bool opens(World const& w, uint32_t i) { auto const gate = w.objects[w.nearby[i]].gate; return gate && w.gates[gate - 1].lane; }
     static Gaps findGaps(World const& w) {
+        if (w.turns) return {}; // shortcut: by x, so no guides in levels with sideways parts. do them by tick when a level with tight ones needs it
         Gaps all(static_cast<size_t>(std::clamp(w.end / kColumn, 0.f, 1e6f)) + 2);
         std::vector<bool> seen(all.size());
         std::vector<std::pair<Rect, bool>> spans;
@@ -459,7 +460,8 @@ private:
             float const off = (p.x - w->frames[s.frame].x) / static_cast<float>(p.speed * speedOf(p.speed).x * w->frames[s.frame].dt) - w->beat.part;
             if (!(w->beat.good >> (static_cast<int>(std::lround(off * 8)) & 7) & 1)) return true;
         }
-        if (only <= 0) for (auto& shut : w->shuts) if (s.frame >= shut.frame && s.frame < shut.frame + shut.frames && std::abs(p.y - shut.y) < 30) return true;
+        for (auto& shut : w->shuts) if (only < 0 || only == shut.player)
+            if (int const t = shut.player && !w->second.empty() ? s.frame2 : s.frame; t >= shut.frame && t < shut.frame + shut.frames && shut.player <= s.dual && std::abs(s.p[shut.player].y - shut.y) < 30) return true;
         if (float const h = p.wide * .5f; only <= 0) for (auto& spot : w->spots)
             if (float const x = (spot.x0 + spot.x1) * .5f; was.p[0].x < x && p.x >= x && std::none_of(w->spots.begin(), w->spots.end(), [&](auto& o) { // one of those above each other is enough
                 return std::abs((o.x0 + o.x1) * .5f - x) < 15 && o.touches({p.x - h, p.y - h, p.x + h, p.y + h}); })) return true;
@@ -469,11 +471,12 @@ private:
     }
     // outside of the level where nothing can kill it. it would live there forever
     bool lost(State const& s, int only) const {
+        if (w->turns && !w->frames.empty() && w->frames[std::clamp(s.frame, 0, w->ticks() - 1)].sideways) return false; // `heights` only knows the normal way around
         // 2p levels: flying over everything means it wont be there when both have to do something
         if (w->two && s.freeCamera) for (int i = 0; i < 2; i++) if (only < 0 ? i <= s.dual : i == only)
             if (auto& p = s.p[i]; p.y > 600 && p.x < w->end * .97f && w->empty(p.x, 400, p.y - 200, p.y + 200)) return true;
         auto& p = s.p[0];
-        if (p.flies() || p.mode == Ball || s.dual) return false;
+        if (p.flies() || (p.mode == Ball && !s.freeCamera /* the borders catch it */) || s.dual) return false;
         if (p.ground) return p.x > 1000 && p.x < w->end * .97f && w->empty(p.x, 450 * p.speed, p.down ? p.y - 300 : p.y - 100, p.down ? p.y + 100 : p.y + 300);
         return w->empty(p.x, 400, p.y - 500, p.y + 500);
     }
@@ -1638,7 +1641,7 @@ inline World resampled(World const& w, int from, int until, double ratio, int su
     World r;
     r.sub = sub;
     r.objects.emplace_back(), r.boxes = w.boxes, r.more = w.more, r.heights = w.heights, r.gates = w.gates, r.spots = w.spots, r.ends = w.ends;
-    r.sectionX = w.sectionX, r.sectionY = w.sectionY, r.ceiling = w.ceiling, r.end = w.end;
+    r.sectionX = w.sectionX, r.sectionY = w.sectionY, r.ceiling = w.ceiling, r.end = w.end, r.turns = w.turns;
     r.fixGravity = w.fixGravity, r.circles = w.circles, r.noSqueeze = w.noSqueeze, r.unlinked = w.unlinked, r.legacyRobot = w.legacyRobot;
     r.impulseFix = w.impulseFix, r.two = w.two, r.turnSync = w.turnSync;
     std::unordered_map<uint64_t, uint32_t> have; // by where it was in `w` and if it moves: only in the first part of a tick
@@ -1790,6 +1793,25 @@ inline double lowestTps(World const& w, State const& s, double tps, double low, 
         (fits(w, s, w.ticks() - 2, tps / w.sub, middle, o, 3 * ticks * middle + 1e6, stop) > 0 ? high : low) = middle;
     }
     return high;
+}
+
+// Which of two players cannot get on from here? Each one alone with random clicks for up to `ticks`, the one who does not live as long
+inline int whoEnds(World const& w, State const& from, int ticks) {
+    std::array<int, 2> best{};
+    if (from.dual) for (int who : {0, 1}) {
+        std::minstd_rand dice(1);
+        for (int k = 0; k < 200 && best[who] < ticks; k++) {
+            State s = from;
+            uint8_t hold = s.hold;
+            int t = 0;
+            for (; t < ticks && !s.dead; t++) {
+                if (dice() % (4 + k % 5 * 8) == 0) hold ^= w.two ? 1 << who : 3;
+                Sim(w, s).tick(hold, who);
+            }
+            best[who] = std::max(best[who], t);
+        }
+    }
+    return best[1] < best[0];
 }
 
 // Is it just the moment inside of a tick when they get there? Everything goes on in steps of one tick, and some orb or spike does not fit those.

@@ -86,14 +86,18 @@ enum Flag : uint32_t {
 
 inline int kindOf(uint8_t type) { return type == Solid || type == Breakable ? 1 : type == Hazard || type == MovingHazard ? 2 : 0; } // the order in a Frame
 
+// Sideways parts are recorded with x and y swapped, so for everything here the player always flies along x
+enum Turn : uint8_t { Rotates = 1, Sideways = 2 /* the rest is how it goes on: */, TurnsLeft = 4, TurnsDown = 8, EditsSpeed = 16 /* times More::forceY */, SetsSpeed = 32 /* to that */, Stands = 64 /* no push off the ground */, Back = 128 /* it really changed. twice in one tick is back again, but with another speed */ };
+
 struct More { // what only a few kinds have
     float startY = 0;           // portals: where the borders are around
     float toX = 0, toY = 0;     // teleports: where to
     bool relative = false, keepX = false, keepY = false;
+    uint8_t turn = 0;           // the gameplay gets rotated: see Turn, and then its nothing else
     int gravity = 0;
     bool force = false, addForce = false, redirect = false;
     float forceY = 0, angle = 0, redirectMod = 1, redirectMin = 0, redirectMax = 0;
-    float pushX = 0, pushY = 0; // force blocks
+    float pushX = 0, pushY = 0; // force blocks. with `force` the push goes from redirectMin to redirectMax over `toX` units towards `angle`, `relative` ones push away from their middle
     int key = 0;
     bool operator==(More const&) const = default;
 };
@@ -123,6 +127,7 @@ struct Frame { // one tick of the recording
     uint32_t followAt = 0;      // what moves with p1, wherever it is
     uint16_t follow = 0;
     uint8_t locked = 0;         // whose controls are off, a bit for each player
+    bool sideways = false;      // x and y are swapped
     int32_t jump[2]{};          // in World::more, counted from 1: where a trigger sends the player at its end
     float chase = 1;            // how much of the way to its height they go in this tick
     float dt = .25f, zoom = 1, offsetY = 0, gravity = 1;
@@ -164,9 +169,13 @@ struct World {
     std::array<std::vector<Row>, 2> rows;
     static int column(float x) { return static_cast<int>(std::floor(x / kPlace + .5f)); }
     int placeAt(int tick, float x) const { // counted from 1
-        int const c = std::clamp(column(x), 0, columns - 1);
+        int const c = tick >= 0 && frames[tick].sideways ? column(x) : std::clamp(column(x), 0, columns - 1);
         for (int k : {0, 1}) if (int const row = std::min(tick / kRows[k].every, static_cast<int>(rows[k].size()) - 1), n = 2 * kRows[k].around + 1; row >= 0)
             for (int i : {0, 1}) if (int const to = c - rows[k][row].from[i]; to >= 0 && to < n) return 1 + rows[k][row].at + i * n + to;
+        if (tick >= 0 && frames[tick].sideways && !rows[1].empty()) { // the others are not sideways
+            auto& row = rows[1][std::min(tick / kRows[1].every, static_cast<int>(rows[1].size()) - 1)];
+            return 1 + row.at + std::clamp(column(x) - row.from[0], 0, 2 * kRows[1].around);
+        }
         return 1 + c;
     }
     std::vector<std::vector<float>> heights; // of everything that can be touched, by section
@@ -174,6 +183,10 @@ struct World {
     // hazards that go away after enough orb clicks. most can be passed some other way, `must` = this one cant
     struct Gate { int need = 0, orbs = 0; bool must = false, lane = false; /* opens when somebody touches a trigger, maybe in the lane of the other player */ int each() const { return (need + orbs - 1) / orbs; } };
     std::vector<Gate> gates;
+    // Is it right in front of the end? Then it checks the whole level and there is no way around it, so better know that from the start
+    bool final(int gate) const {
+        return !gates[gate].lane && std::any_of(objects.begin(), objects.end(), [&](Object const& o) { return o.gate == gate + 1 && o.type != CustomOrb && o.type != Switch && o.x > end - 600 && o.x < end; });
+    }
     // how many of its orbs are still coming, by tick. ones p1 never got past always count
     std::vector<uint8_t> ahead(int gate) const {
         std::unordered_map<uint32_t, int> last;
@@ -191,15 +204,15 @@ struct World {
         return out;
     }
     std::vector<Mine> mines;    // where the real game said no: it died there and the sim didnt
-    struct Shut { int frame; float y; int frames = 1; };
-    std::vector<Shut> shuts;    // p1 isnt allowed here for those ticks, the lane ends at a wall. one tick is not enough, a cube just jumps over it
+    struct Shut { int frame; float y; int frames = 1; int player = 0; };
+    std::vector<Shut> shuts;    // that player isnt allowed here for those ticks, the lane ends at a wall. one tick is not enough, a cube just jumps over it
     struct Beat { int frame = -1; float part = 0; int good = 0; } beat; // p1 has to be `part` + one of the `good` eighths of a step further than the recording at that tick (or whole steps more), see offbeat()
     std::vector<Rect> spots;    // triggers the recording hit on purpose. a route has to hit them too or nothing matches
     std::vector<float> ends;    // the right sides of pads and gravity portals that stay where they are and work once, sorted. the same in all recordings
     int first = 0;              // tick of the first frame
     int sub = 1;                // at very high rates a frame is this many ticks long, one for each would be gigabytes. `dt` is that of a tick
     float sectionX = 100, sectionY = 100, ceiling = 1e9f, end = 1e9f;
-    bool fixGravity = false, circles = false, noSqueeze = false, unlinked = false, legacyRobot = false, impulseFix = false, two = false /* players */, turnSync = false;
+    bool fixGravity = false, circles = false, noSqueeze = false, unlinked = false, legacyRobot = false, impulseFix = false, two = false /* players */, turnSync = false, turns = false /* has sideways parts */;
     bool empty(float x, float side, float y0, float y1) const {
         int const n = static_cast<int>(heights.size());
         for (int c = std::max(0, static_cast<int>((x - side) / sectionX)); c <= static_cast<int>((x + side) / sectionX) && c < n; c++)
@@ -241,6 +254,14 @@ struct Player {
     float side() const { return (mode == Wave ? 10.f : mode == Spider ? 27.f : 30.f) * (mini ? .6f : 1.f); }
     int sign() const { return down ? -1 : 1; }
 };
+
+// ForceBlockGameObject::calculateForceToTarget
+inline float pushOf(Player const& p, Object const& o, More const& m) {
+    float const dx = o.x - p.x, dy = o.y - p.y, away = std::sqrt(dx * dx + dy * dy);
+    float const angle = m.relative ? std::atan2(dy, dx) + m.angle : m.angle;
+    float const part = m.relative ? 1 - away / m.toX : ((std::cos(angle) * dx + std::sin(angle) * dy) / m.toX + 1) * .5f;
+    return std::sin(angle) * (m.redirectMin + (m.redirectMax - m.redirectMin) * std::clamp(part, 0.f, 1.f));
+}
 
 // Which of World::ends a player has used, a bit each. Levels stack hundreds of them, State::used forgets those after 20.
 // shortcut: 1024 around the player, more on the same spot count as used too early. use a bigger window when a level has that
@@ -352,6 +373,8 @@ class Sim {
             if (size_t const n = by / sizeof(Object); shifted->made[n] != shifted->now) make(n);
         return *o;
     }
+    int16_t column(float x) const { return static_cast<int16_t>(x / (f->sideways ? w.sectionY : w.sectionX)); }
+    int16_t row(float y) const { return static_cast<int16_t>(y / (f->sideways ? w.sectionX : w.sectionY)); }
     // Copying all of them for every tick was 3/4 of the whole search in some levels, and almost none get touched
     void make(size_t n) const {
         auto& h = *shifted;
@@ -361,7 +384,7 @@ class Sim {
         float const x = o.is(FollowsX) ? by.x : 0, y = o.is(FollowsY) ? by.y : 0;
         o.x += x, o.y += y, o.lastX += o.is(FollowsX) ? by.lastX : 0, o.lastY += o.is(FollowsY) ? by.lastY : 0;
         o.box.x0 += x, o.box.x1 += x, o.box.y0 += y, o.box.y1 += y;
-        o.col = static_cast<int16_t>(o.x / w.sectionX), o.row = static_cast<int16_t>(o.y / w.sectionY);
+        o.col = column(o.x), o.row = row(o.y);
         if (o.is(Turned)) {
             h.boxes[n] = w.boxes[o.turned];
             h.boxes[n].move(x, y);
@@ -430,7 +453,7 @@ class Sim {
     }
     bool falling(Player const& p) const {
         double const g = speedOf(p.speed).gravity;
-        if (p.mode == Swing || w.fixGravity) return p.vy * p.sign() < static_cast<double>(static_cast<float>(g + g));
+        if (p.mode == Swing || w.fixGravity || f->sideways) return p.vy * p.sign() < static_cast<double>(static_cast<float>(g + g));
         if (!p.down) { float const h = static_cast<float>(s.dual ? -g : g); return p.vy < static_cast<double>(h + h); }
         return g + g < p.vy;
     }
@@ -773,9 +796,27 @@ class Sim {
         propel(p, bump);
         p.gravityOff = o.type == RedPad;
     }
+    // the speed in the level stays the same, so the one forwards is now the one up or down
+    void turn(Player& p, More const& m) {
+        bool const sideways = m.turn & Sideways;
+        double const along = p.speed * speedOf(p.speed).x * (p.left ? -1 : 1);
+        if (p.down != static_cast<bool>(m.turn & TurnsDown)) flip(p, !p.down);
+        if (sideways != f->sideways) {
+            std::swap(p.x, p.y), std::swap(p.lastX, p.lastY), std::swap(p.drawnX, p.drawnY);
+            p.angle = -p.angle, p.spin = -p.spin;
+        }
+        if (sideways != f->sideways || m.turn & Back) {
+            set(p, m.turn & SetsSpeed ? m.forceY : m.turn & EditsSpeed ? along * m.forceY : along);
+            p.ground = p.ground2 = false;
+            if (m.turn & Stands) p.boosted = false;
+        }
+        p.left = m.turn & TurnsLeft;
+        p.onSlope = p.wasOnSlope = false;
+    }
     void teleport(Player& p, Object const& o) {
         if (o.more < 0) return;
         auto& m = w.more[o.more];
+        if (m.turn) return turn(p, m);
         p.teleported = true;
         if (o.type != TeleportOrb) use(o);
         if (!m.keepX) p.x = m.relative ? p.x + m.toX : m.toX;
@@ -798,10 +839,10 @@ class Sim {
     void spiderJump(Player& p, bool before) {
         float const half = p.side() * .5f, w8 = p.mini ? 4.8f : 8.f;
         bool const free = s.freeCamera || p.mode == Cube || p.mode == Robot;
-        float const low = free ? std::max(90.f, p.y - 3000) : lowest(), high = free ? p.y + 3000 : highest();
+        float const low = free ? std::max(f->sideways ? -1e9f : 90.f, p.y - 3000) : lowest(), high = free ? p.y + 3000 : highest();
         Rect const me = rect(p);
         float const y0 = p.down ? low : me.y1 - 2, y1 = p.down ? me.y0 + 2 : high;
-        Rect const ahead = p.left ? Rect{me.x0 - half - 1, y0, me.x0, y1} : Rect{me.x0 + half, y0, me.x0 + 2 * half + 1, y1};
+        Rect const ahead = p.left ? Rect{p.x - 2 * half - 1, y0, p.x - half, y1} : Rect{p.x, y0, p.x + half + 1, y1}; // `me` is 30 wide, the game looks with 27
         Rect const spikes{p.x - w8 * .5f, y0, p.x + w8 * .5f, y1}, wide{me.x0, y0, me.x1 + 4, y1};
         std::array<Object, 48> found;
         int n = 0;
@@ -870,7 +911,7 @@ class Sim {
 
     // == borders
     static float room(uint8_t mode) { return mode == Ship || mode == Ufo || mode == Wave || mode == Swing ? 300.f : mode == Ball ? 240.f : 270.f; }
-    float lowest() const { return f->hi > 0 ? f->lo : std::max(90.f, s.middle - s.height * .5f / f->zoom + f->offsetY); }
+    float lowest() const { return f->hi > 0 ? f->lo : std::max(f->sideways ? -1e9f : 90.f, s.middle - s.height * .5f / f->zoom + f->offsetY); }
     float highest() const { return f->hi > 0 ? f->hi : lowest() + s.height / f->zoom; }
     void borders(Player const& p, uint8_t mode, bool keepMode) {
         if (!keepMode) s.lastMode = mode;
@@ -883,7 +924,7 @@ class Sim {
         if (s.freeCamera || (h == 270 && mode != Spider && !s.dual)) return;
         float low = (s.dual && s.secondPortal ? s.portalY[1] : s.portalY[0]) - h * .5f;
         if (!s.noGrid) low = std::floor(low / 30) * 30;
-        s.middle = std::max(90.f, low) + h * .5f;
+        s.middle = std::max(f->sideways ? -1e9f : 90.f, low) + h * .5f;
         s.height = h;
     }
     void portal(Player& p, Object const& o, Mode to) {
@@ -1141,7 +1182,6 @@ class Sim {
             // ground first, or whatever the game calls ground upside down
             auto onFoot = [&](bool first) {
                 if (!(foot >= hi || foot - dy >= hi || (!first && whole && o.id == oldBottom))) return 0;
-                if (first && p.mode == Ufo && breakable && p.down) return 0;
                 bool const blockedBySlope = covered && (p.down ? hangs : flush);
                 if ((v <= 0 || p.wasOnSlope || fast) && !blockedBySlope) {
                     p.y = static_cast<float>((hi + half) * sign);
@@ -1167,6 +1207,7 @@ class Sim {
             };
             auto onHead = [&](bool first) {
                 if (!round && !headOk) return 0;
+                if (first && p.mode == Ufo && breakable) return 0; // upside down it flies into those
                 if (!(head <= lo || head - dy <= lo || (!first && whole && o.id == oldTop))) return 0;
                 bool const blockedBySlope = covered && (p.down ? flush : hangs);
                 if ((v >= 0 || p.wasOnSlope || fast) && !blockedBySlope) {
@@ -1389,7 +1430,7 @@ class Sim {
                             if (std::find(pushes.begin(), pushes.begin() + nPush, m.key) != pushes.begin() + nPush) break;
                             if (nPush < 4) pushes[nPush++] = m.key;
                         }
-                        p.pushY += m.pushY;
+                        p.pushY += m.force ? pushOf(p, o, m) : m.pushY;
                     }
                 }
                 break;
@@ -1416,11 +1457,15 @@ class Sim {
     // ground + floor and ceiling of the flying modes. false = this players tick is over
     bool edges(Player& p, bool teleported) {
         float const size = p.mode == Wave ? 20.f : p.mode == Spider ? 27.f : 30.f, half = size * .5f, less = p.mini ? (1 - .6f) * half : 0; // the game's own size, not that of the hitbox
-        bool const corridor = !s.freeCamera && (p.flies() || p.mode == Ball || p.mode == Spider || s.dual);
+        bool const borders = !s.freeCamera && (p.flies() || p.mode == Ball || p.mode == Spider || s.dual), corridor = borders && !f->sideways;
         bool const was = std::exchange(p.outside, false);
         bool out = p.left && p.x < -30;
         float const floor = half + 90 - less;
-        if (floor <= p.y || corridor) out |= less + w.ceiling < p.y;
+        if (f->sideways) {
+            out |= w.ceiling < p.x || p.y < -300; // the level ends up there, and whoever falls out of it to the left never comes back
+            if (borders) out |= p.left ? p.x < half + lowest() - less : highest() - half + less < p.x; // in front of it. it doesnt die there, but it never gets any further
+        }
+        else if (floor <= p.y || corridor) out |= less + w.ceiling < p.y;
         else if (!p.down) {
             if (!p.boosted) p.y = floor, hitGround(p), note(p, false, p.y - p.wide * .5f, 0);
         }
@@ -1473,7 +1518,7 @@ class Sim {
         addSlope(p.slopeOn);
         if (!edges(p, teleported)) return;
 
-        int const col = static_cast<int>(p.x / w.sectionX), row = static_cast<int>(p.y / w.sectionY);
+        int const col = column(p.x), row = this->row(p.y);
         auto reachable = [&](Object const& o) { return !(o.is(Ends) && p.lastX >= w.more[o.more].toX) && (o.is(Extended) || (std::abs(o.col - col) <= 1 && std::abs(o.row - row) <= 1)); };
         Rect me = rect(p);
         auto moved = [&, x = p.x, y = p.y]() mutable { if (p.x != x || p.y != y) p.wide = p.side(), x = p.x, y = p.y; me = rect(p); };
@@ -1741,7 +1786,7 @@ public:
         look(std::max(0, only));
         float const dt = f->dt;
         s.time += static_cast<double>(dt) / 60;
-        if (!w.ends.empty()) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) s.been[i].move(w.ends, s.p[i].x);
+        if (!w.ends.empty()) for (int i = 0; i < 1 + s.dual; i++) if (only < 0 || only == i) s.been[i].move(w.ends, f->sideways ? s.p[i].y : s.p[i].x);
         nKept = 0;
         s.keptNow = {};
         nextSpeed = 0;
@@ -1776,7 +1821,7 @@ public:
             s.p[i].speed = nextSpeed;
             if (s.p[i].mode == Ball) respin(s.p[i]);
         }
-        s.done = s.p[0].x >= w.end;
+        s.done = s.p[0].x >= w.end && (!w.turns || (w.frames[s.frame].sideways == w.frames.back().sideways && s.frame + 240 * w.sub > w.ticks()));
         if (++s.part < w.sub) return;
         s.part = 0;
         if (only < 1) follow(w, w.frames, s.frame, s.place, s.p[0].x);

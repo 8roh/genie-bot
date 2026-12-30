@@ -682,11 +682,58 @@ static void gate() {
     CHECK(!fly(way).dead && fly(way).clicks[0][0] == 1);
     auto const ahead = w->ahead(0);
     CHECK(ahead[100] == 1 && ahead[300] == 0);
+    CHECK(!w->final(0));
+    w->end = 900;
+    CHECK(w->final(0)); // nothing but the end comes after it
+    w->end = 1e9f;
     w->gates[0].must = true;
     sim::Solver solver(w, s, {.threads = 2, .width = 32});
     while (solver.result() == sim::Solver::Running) std::this_thread::yield();
     solver.stop();
     CHECK(solver.result() == sim::Solver::Solved && !fly(solver.route()).dead);
+
+    // the gameplay gets rotated: goes on up from the same spot, and the speed forwards is the one to the side now
+    {
+        sim::World v;
+        v.objects.resize(1), v.more.resize(1), v.end = 1e9f, v.turns = true;
+        v.more[0].turn = sim::Rotates | sim::Sideways;
+        for (int t = 0; t < 3; t++) v.frames.push_back({.x = t ? 500.f : 100.f, .sideways = t > 0});
+        v.frames[0].jump[0] = 1;
+        sim::State s;
+        s.freeCamera = true, s.p[0].y = 500, s.p[0].x = 100, s.p[0].speed = .9f, s.p[0].wide = 30;
+        sim::Sim(v, s).tick(0);
+        CHECK(std::abs(s.p[0].x - 500) < 1 && std::abs(s.p[0].y - 101.298f) < .01f && s.p[0].vy == 5.193);
+        sim::Sim(v, s).tick(0);
+        CHECK(std::abs(s.p[0].y - 101.298f - 1.12f) < .01f); // and gravity slows it down
+        s.p[0].mode = sim::Ship, s.p[0].x = 590, s.middle = 500, s.height = 200, s.freeCamera = false; // the border of the ship is right in front of it
+        sim::Sim(v, s).tick(0), sim::Sim(v, s).tick(0);
+        CHECK(s.dead);
+    }
+
+    // a force circle gets weaker the further down one is. measured in Dash at x 2587
+    {
+        sim::Player q;
+        q.x = 2619.19f, q.y = 220.56f;
+        sim::Object o;
+        o.x = 2587, o.y = 235;
+        CHECK(std::abs(sim::pushOf(q, o, {.toX = 26.7f, .force = true, .angle = -1.5707964f, .redirectMax = 2}) + .4592f) < .001f);
+        CHECK(sim::pushOf(q, o, {.toX = 26.7f, .relative = true, .force = true, .redirectMin = 0, .redirectMax = 2}) == 0); // too far away
+    }
+
+    // who is it that ends at a wall
+    for (int who : {0, 1}) {
+        sim::World v;
+        v.two = true, v.heights.assign(12, {300}), v.objects.resize(2), v.end = 1000;
+        auto& wall = v.objects[1];
+        wall.id = 1, wall.type = sim::Hazard, wall.flags = sim::Extended, wall.x = wall.lastX = 150, wall.y = wall.lastY = who ? 600.f : 200.f, wall.box = {140, wall.y - 180, 160, wall.y + 180};
+        v.nearby = v.ids = {1}, v.rects = {wall.box};
+        for (int t = 0; t < 300; t++) v.frames.push_back({.hazards = 1, .x = t * 1.2983f});
+        sim::State duo;
+        duo.dual = duo.freeCamera = true;
+        for (auto& q : duo.p) q.mode = sim::Wave, q.wide = 10, q.speed = .9f;
+        duo.p[0].y = 200, duo.p[1].y = 600;
+        CHECK(sim::whoEnds(v, duo, 200) == who);
+    }
 
     // a block in the lane of the first one that is gone after the second one touched a trigger in its own lane
     auto lane = std::make_shared<sim::World>();
