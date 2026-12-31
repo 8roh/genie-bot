@@ -1,6 +1,0 @@
-2026-12-26 v0.2.0-alpha 528374d
-
-Click GUI, co-edit, new auto deco, 251 features
-
-No built file of this one exists any more, only its source code.
-Source: commit 528374d of 8roh/genie

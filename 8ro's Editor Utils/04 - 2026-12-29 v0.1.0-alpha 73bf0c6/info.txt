@@ -1,8 +1,0 @@
-2026-12-29 v0.1.0-alpha 73bf0c6
-
-New look for the panel, and an icon that exists
-
-File: 8ro.editor-utils.geode (original file)
-Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
-SHA-256: af0f1c6c3ff6d3ff7bc682586835cbd06c3783a91d758a8b4c779f80be49808b
-Source: commit 73bf0c6 of 8roh/editor-utils

@@ -1,6 +1,0 @@
-2026-12-26 v0.1.0-alpha 11a8f1d
-
-Open the menu with Right Shift, everywhere in the editor
-
-No built file of this one exists any more, only its source code.
-Source: commit 11a8f1d of 8roh/genie

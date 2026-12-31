@@ -1,8 +1,0 @@
-2026-12-30 v0.1.0-alpha (same code, Pathfinder of v0.1.0-beta-new-years)
-
-Built again together with genie v0.1.0-beta-new-years.
-
-File: 8ro.editor-utils.geode (original file)
-Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
-SHA-256: 7709ffaa959c1f2727a907364129160f68a64f194effbe24da851173ee9b4136
-Source: commit 73bf0c6 of 8roh/editor-utils

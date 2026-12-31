@@ -1,8 +1,0 @@
-2026-12-28 v0.1.0-alpha 8ca5f6c
-
-Show the percentage at the editor's slider
-
-File: 8ro.editor-utils.geode (original file)
-Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
-SHA-256: 571fca2a93dd84643e432e8e4528d9cbb20439693c8bc54dae5441c2a46d5582
-Source: commit 8ca5f6c of 8roh/editor-utils

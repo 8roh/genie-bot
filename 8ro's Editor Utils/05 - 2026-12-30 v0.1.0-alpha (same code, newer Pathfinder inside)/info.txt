@@ -1,8 +1,0 @@
-2026-12-30 v0.1.0-alpha (same code, newer Pathfinder inside)
-
-Built again after the Pathfinder had learned more.
-
-File: 8ro.editor-utils.geode (original file)
-Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
-SHA-256: 816c43a16fa7c170a230ea9b52e894da1f48efd09d580fec6cbcdfe63414a7aa
-Source: commit 73bf0c6 of 8roh/editor-utils

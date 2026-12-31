@@ -1,8 +1,0 @@
-2026-12-28 v0.2.0-alpha 3e96eec
-
-Bundle the newest Genie bot
-
-File: genie.menu.geode (original file)
-Version inside: v0.2.0-alpha, for GD 2.2081, Geode 5.11.2
-SHA-256: bb648d0ba449f17f8205dca4ae7ca0f9969c85f84b8aaec1a7e76a1cd988490c
-Source: commit 3e96eec of 8roh/genie

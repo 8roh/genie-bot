@@ -1,8 +1,0 @@
-2026-12-29 v0.1.0-alpha 0d7ee27
-
-Make gaps out of short and long slopes
-
-File: 8ro.editor-utils.geode (original file)
-Version inside: v0.1.0-alpha, for GD 2.2081, Geode 5.11.2
-SHA-256: f477057b3d68b58e80b51bef696f1a872e371a2ce47d869c99eb63d807d9542c
-Source: commit 0d7ee27 of 8roh/editor-utils

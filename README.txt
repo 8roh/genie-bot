@@ -1,5 +1,5 @@
 Genie Archive
-Every version of genie that still exists, oldest first. Each folder has the mod file, its source code and an info.txt.
+Every version of the Genie bot that still exists, oldest first. Each folder has the mod file, its source code and an info.txt.
 Three kinds: "original file" is the very file from back then, "recreated" was built again later from the recorded code changes,
 and "source only" can still be built from its source.
 
@@ -35,23 +35,3 @@ Genie Bot
   27 - 2026-12-30 v0.1.0-alpha 23668c8  [original file]
   28 - 2026-12-30 v0.1.0-alpha a959161  [original file]
   29 - 2026-12-30 v0.1.0-beta-new-years ebf21d1  [original file]
-
-Genie Menu
-  01 - 2026-12-26 v0.1.0-alpha c0146c7  [source only]
-  02 - 2026-12-26 v0.1.0-alpha ef58d41  [source only]
-  03 - 2026-12-26 v0.1.0-alpha 11a8f1d  [source only]
-  04 - 2026-12-26 v0.2.0-alpha 528374d  [source only]
-  05 - 2026-12-27 v0.2.0-alpha 5b45f8f  [source only]
-  06 - 2026-12-27 v0.2.0-alpha 3a76344  [source only]
-  07 - 2026-12-28 v0.2.0-alpha 82237cf  [source only]
-  08 - 2026-12-28 v0.2.0-alpha a2dc958  [source only]
-  09 - 2026-12-28 v0.2.0-alpha 5610e83  [source only]
-  10 - 2026-12-28 v0.2.0-alpha 3e96eec  [original file]
-
-8ro's Editor Utils
-  01 - 2026-12-28 v0.1.0-alpha b41c2ea  [source only]
-  02 - 2026-12-28 v0.1.0-alpha 8ca5f6c  [original file]
-  03 - 2026-12-29 v0.1.0-alpha 0d7ee27  [original file]
-  04 - 2026-12-29 v0.1.0-alpha 73bf0c6  [original file]
-  05 - 2026-12-30 v0.1.0-alpha (same code, newer Pathfinder inside)  [original file]
-  06 - 2026-12-30 v0.1.0-alpha (same code, Pathfinder of v0.1.0-beta-new-years)  [original file]

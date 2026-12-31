@@ -1,6 +1,0 @@
-2026-12-27 v0.2.0-alpha 3a76344
-
-Newer Genie Bot inside
-
-No built file of this one exists any more, only its source code.
-Source: commit 3a76344 of 8roh/genie
