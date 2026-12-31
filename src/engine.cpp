@@ -44,14 +44,21 @@
 using namespace geode::prelude;
 using namespace genie;
 
-static_assert(GEODE_COMP_GD_VERSION == 22081, "kStepPatch and its register use are only valid for GD 2.2081");
+static_assert(GEODE_COMP_GD_VERSION == 22081 || GEODE_COMP_GD_VERSION == 22091, "the addresses and registers below are only known for GD 2.2081 and 2.2091");
 
 // == tick rate
 
 // the game does steps = max(1, round(delta * 240)). we patch that whole bit out and hand it our own number,
 // so any tps works
-static constexpr uintptr_t kStepPatch = 0x237a5b;
+#if GEODE_COMP_GD_VERSION == 22081
+static constexpr uintptr_t kStepRead = 0x237a5b, kStepPatch = kStepRead;
 static constexpr int kStepPatchSkip = 0x43;
+static constexpr uint8_t kStepRegister[] = {0x44, 0x8b, 0x18}; // mov r11d, [rax]
+#else
+static constexpr uintptr_t kStepRead = 0x3408df, kStepPatch = kStepRead + 0x11; // leaves the 1.0 in xmm10 alone
+static constexpr int kStepPatchSkip = 0x31;
+static constexpr uint8_t kStepRegister[] = {0x8b, 0x38}; // mov edi, [rax]
+#endif
 static int s_steps = 1;
 static double s_delta = 0;          // level time for this update call
 static double s_carry = 0;
@@ -68,14 +75,15 @@ static bool setStepPatch(bool on) {
     if (!s_patch) {
         if (!on) return true;
         static constexpr uint8_t vanilla[] = {0xf3, 0x0f, 0x10, 0x86, 0x30, 0x03, 0x00, 0x00};
-        if (std::memcmp(addr, vanilla, sizeof vanilla) != 0) {
+        if (std::memcmp(reinterpret_cast<void*>(base::get() + kStepRead), vanilla, sizeof vanilla) != 0) {
             g.conflict = "Another mod's TPS/physics bypass is on. Turn it off and restart GD.";
             return false;
         }
         std::vector<uint8_t> code{0x48, 0xb8};
         auto target = reinterpret_cast<uint64_t>(&s_steps);
         for (int i = 0; i < 8; i++) code.push_back(static_cast<uint8_t>(target >> (8 * i)));
-        code.insert(code.end(), {0x44, 0x8b, 0x18, 0xeb});
+        code.insert(code.end(), std::begin(kStepRegister), std::end(kStepRegister));
+        code.push_back(0xeb);
         code.push_back(static_cast<uint8_t>(kStepPatchSkip - (code.size() + 1)));
         auto res = Mod::get()->patch(addr, code);
         if (!res) {
@@ -426,13 +434,16 @@ static void press(GJBaseGameLayer* gl, Input const& i) {
 static void exactSpeed(bool on) {
     static std::vector<Patch*> const patches = [] {
         std::vector<Patch*> out;
-#if defined(GEODE_IS_WINDOWS) && GEODE_COMP_GD_VERSION == 22081
-        for (uintptr_t at : {0x388d54, 0x38c338, 0x38daea, 0x393269, 0x39ff38, 0x3a3192}) {
+#if GEODE_COMP_GD_VERSION == 22081
+        constexpr uintptr_t calls[] = {0x388d54, 0x38c338, 0x38daea, 0x393269, 0x39ff38, 0x3a3192};
+#else
+        constexpr uintptr_t calls[] = {0x4e6f94, 0x4ea5cb, 0x4ebe1b, 0x4f1497, 0x4fe348, 0x501746};
+#endif
+        for (uintptr_t at : calls) {
             auto const code = reinterpret_cast<uint8_t*>(base::get() + at);
             if (code[0] != 0xff || code[1] != 0x15) { log::error("2.1 physics: no call at {:x}", at); continue; }
             if (auto made = Mod::get()->patch(code, {0x66, 0x0f, 0x1f, 0x44, 0, 0})) out.push_back(made.unwrap());
         }
-#endif
         return out;
     }();
     for (auto p : patches) if (p->isEnabled() != on && !(on ? p->enable() : p->disable())) log::error("2.1 physics: cant patch");
@@ -913,7 +924,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         auto p = m_player1;
         if (p->m_isGoingLeft && straight() && std::none_of(a.planner.triggers.begin(), a.planner.triggers.end(), [&](float x) { return std::abs(x - p->getPositionX()) < 60; })) {
             p->doReversePlayer(false);
-            p->m_maybeReverseSpeed = p->m_maybeReverseAcceleration = 0; // it would run a bit faster to make up for the turn, and then every trigger fires half a tick early
+            p->m_maybeReverseSpeed = p->m_reverseSyncStep = 0; // it would run a bit faster to make up for the turn, and then every trigger fires half a tick early
         }
         if (!a.scoutY) a.scoutY = p->getPositionY();
         if (std::abs(p->getPositionY() - a.scoutY) > 250) p->setPosition({p->getPositionX(), a.scoutY}), p->m_yVelocity = 0;
@@ -2750,7 +2761,7 @@ struct $modify(GenieGame, GJBaseGameLayer) {
 #ifdef GENIE_SELFTEST
         static int routes = 0;
         for (auto name : {std::string("route.txt"), fmt::format("route{}.txt", routes++)}) {
-        std::ofstream out(Mod::get()->getSaveDir() / name);
+        std::ofstream out(fromGeode(Mod::get()->getSaveDir()) / name);
         std::array<bool, 2> held{};
         for (size_t t = 0; t < p.route.size(); t++) for (auto& i : clicksAt(static_cast<int>(t), p.route[t], held)) held[i.p2] = i.down, out << "m " << t << ' ' << i.down << ' ' << i.p2 << '\n';
         }
@@ -2786,8 +2797,8 @@ struct $modify(GenieGame, GJBaseGameLayer) {
         writeTape(file);
         auto const line = fmt::format("tape: {} ticks in {:.0f} ms, {} objects, {} near, {} boxes, x {:.0f} of {:.0f}\n", w.ticks(), ms, w.objects.size(), w.nearby.size(), w.boxes.size(), m_player1->m_position.x, w.end);
         log::info("{}", line);
-        std::ofstream(Mod::get()->getSaveDir() / "selftest.txt", std::ios::app) << line;
-        std::_Exit(0);
+        std::ofstream(fromGeode(Mod::get()->getSaveDir()) / "selftest.txt", std::ios::app) << line;
+        TerminateProcess(GetCurrentProcess(), 0); // 2.2091 crashes in _Exit
     }
 #endif
 
@@ -2958,12 +2969,12 @@ struct $modify(GenieGame, GJBaseGameLayer) {
 
     // in some flying parts the game takes the border from where the ground is DRAWN, and thats wherever our smooth camera looks.
     // so work it out from the real camera, same as the end of updateCameraBGArt
-    bool drawnBorders() { return g.mode == Mode::Auto && g.autoCamera && !a.viewing && m_gameState.m_unkPoint17.y != 0 && !m_gameState.m_unkBool1; }
+    bool drawnBorders() { return g.mode == Mode::Auto && g.autoCamera && !a.viewing && m_gameState.m_staticCameraActive.y != 0 && !m_gameState.m_dualStaticCamera; }
     float getMinPortalY() {
         if (s_planning) return a.planner.borders.lo;
         if (!drawnBorders()) return GJBaseGameLayer::getMinPortalY();
         auto& s = m_gameState;
-        static_assert(offsetof(GJGameState, m_unkPoint17) == 0x90 && offsetof(GJGameState, m_unkBool1) == 0xf8 && offsetof(GJGameState, m_dualAnimationProgress) == 0x27c && offsetof(GJBaseGameLayer, m_cameraUnzoomedHeightOffset) == 0x3234);
+        static_assert(offsetof(GJGameState, m_staticCameraActive) == 0x90 && offsetof(GJGameState, m_dualStaticCamera) == 0xf8 && offsetof(GJGameState, m_dualAnimationProgress) == 0x27c && offsetof(GJBaseGameLayer, m_cameraUnzoomedHeightOffset) == (GEODE_COMP_GD_VERSION == 22081 ? 0x3234 : 0x3334));
         float const zoom = s.m_cameraZoom, away = -m_cameraUnzoomedHeightOffset * zoom / 2;
         float const slid = away + s.m_dualAnimationProgress * (1 - s.m_lastModeHeight / 2 + CCDirector::get()->getWinSize().height / 2 - away);
         return std::max(90.f, (std::max(slid, (91 - s.m_cameraPosition.y) * zoom) - 1) / zoom + s.m_cameraPosition.y);
@@ -3195,7 +3206,7 @@ struct $modify(GeniePlay, PlayLayer) {
         leave();
         PlayLayer::onQuit();
     }
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    void opening(GJGameLevel* level) {
         leave();
         std::pair<int, std::string> now{level->m_levelID.value(), level->m_levelName};
         if (g.mode == Mode::Play && !s_lastLevel.second.empty() && now != s_lastLevel) { // a macro of the last level would only block the buttons here
@@ -3203,8 +3214,18 @@ struct $modify(GeniePlay, PlayLayer) {
             if (g.autoTps) g.tps = 240;
         }
         s_lastLevel = std::move(now);
+    }
+#if GEODE_COMP_GD_VERSION < 22090
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        opening(level);
         return PlayLayer::init(level, useReplay, dontCreateObjects);
     }
+#else
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        opening(level);
+        return PlayLayer::init(level, dontCreateObjects);
+    }
+#endif
 
     CheckpointObject* createCheckpoint() {
         auto cp = PlayLayer::createCheckpoint();
@@ -3276,7 +3297,7 @@ struct $modify(GeniePlay, PlayLayer) {
         if (g.mode == Mode::Play) if (auto const at = player->getPosition(); true) {
             if (object != m_anticheatSpike) s_playDeaths++;
             auto const& b = object ? object->getObjectRect() : CCRect{};
-            std::ofstream(Mod::get()->getSaveDir() / "died.txt", std::ios::app) << fmt::format("died while playing at tick {}, x {:.2f} y {:.2f}, object {} (id {}, type {}, groups {}) at {:.2f} {:.2f} {:.2f} {:.2f}", g.frame, at.x, at.y, object ? object->m_uniqueID : 0, object ? object->m_objectID : 0, object ? static_cast<int>(object->m_objectType) : -1, object ? object->m_groupCount : 0, b.getMinX(), b.getMinY(), b.getMaxX(), b.getMaxY()) << "\n";
+            std::ofstream(fromGeode(Mod::get()->getSaveDir()) / "died.txt", std::ios::app) << fmt::format("died while playing at tick {}, x {:.2f} y {:.2f}, object {} (id {}, type {}, groups {}) at {:.2f} {:.2f} {:.2f} {:.2f}", g.frame, at.x, at.y, object ? object->m_uniqueID : 0, object ? object->m_objectID : 0, object ? static_cast<int>(object->m_objectType) : -1, object ? object->m_groupCount : 0, b.getMinX(), b.getMinY(), b.getMaxX(), b.getMaxY()) << "\n";
         }
 #endif
         countless([&] { PlayLayer::destroyPlayer(player, object); });

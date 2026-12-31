@@ -149,10 +149,10 @@ void writer(std::shared_ptr<Job> job) {
     std::error_code ec;
     std::filesystem::remove(job->video, ec);
     std::filesystem::remove(job->audio, ec);
-    std::string message = "Saved " + utils::string::pathToString(job->output.filename());
+    std::string message = "Saved " + utf8(job->output.filename());
     if (!ok) {
         std::filesystem::remove(job->output, ec);
-        message = "ffmpeg failed: " + file::readString(job->log).unwrapOr("no details").substr(0, 400);
+        message = "ffmpeg failed: " + file::readString(toGeode(job->log)).unwrapOr("no details").substr(0, 400);
     }
     Loader::get()->queueInMainThread([message, ok] {
         s_status = message;
@@ -228,14 +228,14 @@ void capture(PlayLayer* pl) {
 namespace genie {
 
 std::filesystem::path videoDir() {
-    auto dir = Mod::get()->getSettingValue<std::filesystem::path>("videos-folder");
-    (void)file::createDirectoryAll(dir);
+    auto dir = fromGeode(Mod::get()->getSettingValue<GeodePath>("videos-folder"));
+    (void)file::createDirectoryAll(toGeode(dir));
     return dir;
 }
 
 std::filesystem::path findFfmpeg() {
     std::error_code ec;
-    if (auto own = Mod::get()->getConfigDir() / "ffmpeg.exe"; std::filesystem::exists(own, ec)) return own;
+    if (auto own = fromGeode(Mod::get()->getConfigDir()) / "ffmpeg.exe"; std::filesystem::exists(own, ec)) return own;
     wchar_t found[MAX_PATH];
     if (auto n = SearchPathW(nullptr, L"ffmpeg.exe", nullptr, MAX_PATH, found, nullptr); n && n < MAX_PATH) return found;
     return {};

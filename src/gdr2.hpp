@@ -10,6 +10,11 @@ namespace genie {
 // Our first tick is 0. Mega Hack and xdBot look at the counter of the game after it went up, so that one is 1 for them.
 // macros from before this have a "genie" in them with a version below kFormat
 inline constexpr int kFirstTick = 1, kFormat = 1;
+#ifdef GEODE_COMP_GD_VERSION
+inline constexpr int kGameVersion = GEODE_COMP_GD_VERSION;
+#else
+inline constexpr int kGameVersion = 22081; // tests/core_test.cpp
+#endif
 inline int tickOffset(std::string_view bot, int version) { return bot == "genie" && version < kFormat ? 0 : kFirstTick; }
 
 // Without the ones that let go of a button nobody holds.
@@ -84,7 +89,7 @@ inline std::string write(Macro const& m) {
     w.out = "GDR";
     w.number(2), w.text("") /* no extras per input */, w.text("") /* author */, w.text("") /* description */;
     w.big(std::bit_cast<uint32_t>(static_cast<float>(inputs.empty() ? 0 : (inputs.back().frame + kFirstTick) / m.tps)), 4);
-    w.number(22081);
+    w.number(kGameVersion);
     w.big(std::bit_cast<uint64_t>(m.tps), 8);
     w.number(m.seed & 0x7fffffff), w.number(0) /* coins */, w.number(0) /* ldm */, w.number(platformer);
     w.text("genie"), w.number(kFormat);

@@ -2,6 +2,8 @@
 
 Happy New Year!
 
+- **Geometry Dash 2.2091**: works in it now, with a file of its own. 2.2081 still works too
+- New logo
 - **Platformer levels**: the Pathfinder explores them on its own, finds keys, waits for lifts and slow doors and takes teleports. It beats The Tower in about a minute. The other official ones are still too much for it
 - **2.1 physics are 1:1**: compared with a real 2.1 tick by tick, also in the Pathfinder, which could not use them before
 - **New look** for New Year, with fireworks, snow or rain, and a "Settings" page to pick another theme or your own colors

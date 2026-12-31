@@ -43,14 +43,21 @@ static Profiler s_profiler;
 
 static void report(std::string const& line) {
     log::info("selftest: {}", line);
-    std::ofstream(Mod::get()->getSaveDir() / "selftest.txt", std::ios::app) << fmt::format("[{:.1f}s] level {}: {}\n", elapsed(), s_level, line);
+    std::ofstream(fromGeode(Mod::get()->getSaveDir()) / "selftest.txt", std::ios::app) << fmt::format("[{:.1f}s] level {}: {}\n", elapsed(), s_level, line);
 }
 [[noreturn]] static void finish(std::string const& line) {
     report(line + (s_profiler.samples ? s_profiler.result() : ""));
-    std::_Exit(0);
+    TerminateProcess(GetCurrentProcess(), 0); // 2.2091 crashes in _Exit
 }
 
 namespace genie { std::string dumpSearch(std::filesystem::path const&); }
+static CCScene* levelScene(GJGameLevel* level) {
+#if GEODE_COMP_GD_VERSION < 22090
+    return PlayLayer::scene(level, false, false);
+#else
+    return PlayLayer::scene(level, false);
+#endif
+}
 static size_t megabytes() {
     PROCESS_MEMORY_COUNTERS m{};
     K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m);
@@ -70,7 +77,7 @@ static void drive(GJBaseGameLayer* layer) {
         for (Room r{}; in >> r.from >> r.to >> r.seed >> r.side[0].lo >> r.side[0].hi >> r.side[0].pace >> r.side[1].lo >> r.side[1].hi >> r.side[1].pace;) rooms.push_back(r);
         rooms.push_back({1e9f, 1e9f, 0, {}});
     }
-    if (g.frame == 1) out = std::ofstream(Mod::get()->getSaveDir() / "drive.txt"), out.precision(10), at = 0, hands[0] = hands[1] = {};
+    if (g.frame == 1) out = std::ofstream(fromGeode(Mod::get()->getSaveDir()) / "drive.txt"), out.precision(10), at = 0, hands[0] = hands[1] = {};
     auto one = layer->m_player1, two = layer->m_gameState.m_isDualMode ? layer->m_player2 : one;
     float const x = one->getPositionX();
     if (x > rooms[at].to) at++;
@@ -137,7 +144,7 @@ struct $modify(GJBaseGameLayer) {
             }
             else if (i < checked.size() && !(checked[i] == t)) {
                 auto& c = checked[i];
-                std::ofstream(Mod::get()->getSaveDir() / "died.txt", std::ios::app) << fmt::format("playback differs from the check at tick {}: x {} / {}, y {} / {}, vy {} / {}, second y {} / {} vy {} / {}, mode {} / {}, up {} / {}, flipped {} / {}\n", i, c.x, t.x, c.y, t.y, c.vy, t.vy, c.y2, t.y2, c.vy2, t.vy2, c.mode, t.mode, c.up, t.up, c.flipped, t.flipped);
+                std::ofstream(fromGeode(Mod::get()->getSaveDir()) / "died.txt", std::ios::app) << fmt::format("playback differs from the check at tick {}: x {} / {}, y {} / {}, vy {} / {}, second y {} / {} vy {} / {}, mode {} / {}, up {} / {}, flipped {} / {}\n", i, c.x, t.x, c.y, t.y, c.vy, t.vy, c.y2, t.y2, c.vy2, t.vy2, c.mode, t.mode, c.up, t.up, c.flipped, t.flipped);
                 if (++compared > 3) compared = -1;
             }
         }
@@ -167,7 +174,7 @@ static void shots() {
     CCScene::get()->visit();
     target->end();
     auto image = target->newCCImage(true);
-    image->saveToFile(utils::string::pathToString(Mod::get()->getSaveDir() / fmt::format("shot{:02}.png", n++)).c_str(), true);
+    image->saveToFile(utf8(fromGeode(Mod::get()->getSaveDir()) / fmt::format("shot{:02}.png", n++)).c_str(), true);
     image->release();
 }
 static void showMenu() { // through the real keybind, one tab every 2 seconds
@@ -200,7 +207,7 @@ static CCMenuItem* findItem(CCNode* in, std::string const& caption) {
 }
 // what Windows does when somebody drops a copy of that file onto the game
 static void dropFile(std::filesystem::path const& from, char const* name) {
-    auto const file = Mod::get()->getSaveDir() / name;
+    auto const file = fromGeode(Mod::get()->getSaveDir()) / name;
     std::error_code ec;
     if (!std::filesystem::copy_file(from, file, std::filesystem::copy_options::overwrite_existing, ec)) std::ofstream(file) << "GDR nonsense";
     auto const path = file.wstring();
@@ -386,7 +393,7 @@ static void soakStep(PlayLayer* pl) {
     static auto since = clock::now();
     double const waited = std::chrono::duration<double>(clock::now() - since).count();
     auto next = [&](int to) { phase = to, since = clock::now(); };
-    auto enter = [] { CCDirector::get()->replaceScene(PlayLayer::scene(s_soaked, false, false)); };
+    auto enter = [] { CCDirector::get()->replaceScene(levelScene(s_soaked)); };
     static int const rounds = intArg("soak", 20), patience = intArg("patience", 40);
     if (phase == 0) { // in the level
         if (!pl || !pl->m_started || waited < 1) return;
@@ -467,8 +474,12 @@ struct $modify(MenuLayer) {
             auto gm = GameManager::get();
             gm->setGameVariable("0025", true);
             gm->m_resolution = 1;
+#if GEODE_COMP_GD_VERSION < 22090
             gm->save();
-            std::_Exit(0);
+#else
+            gm->save(false);
+#endif
+            TerminateProcess(GetCurrentProcess(), 0); // 2.2091 crashes in _Exit
         }
         s_level = intArg("selftest", 0);
         static bool ran = false;
@@ -487,11 +498,11 @@ struct $modify(MenuLayer) {
                 level->m_levelID = s_level;
                 level->m_levelName = "selftest";
                 level->m_songID = intArg("song", 0);
-                level->m_levelString = file::readString(std::filesystem::path(*file)).unwrapOr("");
+                level->m_levelString = file::readString(*file).unwrapOr("");
                 if (std::string(level->m_levelString).find("kA22,1") != std::string::npos) level->m_levelLength = 5; // platformer
                 level->retain();
             }
-            CCDirector::get()->replaceScene(PlayLayer::scene(level, false, false));
+            CCDirector::get()->replaceScene(levelScene(level));
         });
         return true;
     }
@@ -608,9 +619,9 @@ struct $modify(CCScheduler) {
                     finish("FAIL: macro did not survive save and load");
                 auto const packed = fmt::format("packed {}", s_level);
                 for (std::string const ending : {".gdr2", ".gdr"}) if (!saveMacro(packed, ending) || !loadMacro(macroDir() / (packed + ending)) || before != g.macro.inputs) finish("FAIL: the same as " + ending);
-                auto const bytes = file::readBinary(macroDir() / (packed + ".gdr")).unwrapOrDefault();
+                auto const bytes = file::readBinary(toGeode(macroDir() / (packed + ".gdr"))).unwrapOrDefault();
                 for (size_t n : {size_t(0), size_t(1), bytes.size() / 3, bytes.size() - 1}) { // cut off files
-                    (void)file::writeBinary(macroDir() / "cut.gdr", ByteVector(bytes.begin(), bytes.begin() + n));
+                    (void)file::writeBinary(toGeode(macroDir() / "cut.gdr"), ByteVector(bytes.begin(), bytes.begin() + n));
                     if (loadMacro(macroDir() / "cut.gdr")) finish("FAIL: loaded a broken .gdr");
                 }
                 if (auto other = macroDir() / "other.gdr"; std::filesystem::exists(other)) { // one from another bot
@@ -633,7 +644,7 @@ struct $modify(CCScheduler) {
             if (pl->m_hasCompletedLevel) finish(fmt::format("PASS: playback finished, highest point {:.0f}, saved progress {}%", top, pl->m_level->m_normalPercent.value()));
             if (ran && pl->m_player1->m_isDead && s_playDeaths) finish(fmt::format("FAIL: playback died at tick {} ({:.1f}%)", g.frame, pl->getCurrentPercent()));
         }
-        if (elapsed() > s_limit && phase == 1 && !autoStats.trimming) report(dumpSearch(Mod::get()->getSaveDir() / "search.txt"));
+        if (elapsed() > s_limit && phase == 1 && !autoStats.trimming) report(dumpSearch(fromGeode(Mod::get()->getSaveDir()) / "search.txt"));
         if (elapsed() > s_limit) finish(fmt::format("TIMEOUT in phase {} at best {:.1f}%", phase, autoStats.best));
     }
 };

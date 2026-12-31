@@ -308,7 +308,9 @@ class Menu : public Popup {
         m_mainLayer->addChild(light);
 
         m_closeBtn->setScale(.7f);
+#if GEODE_COMP_GD_VERSION < 22090
         m_closeBtn->m_baseScale = .7f;
+#endif
         auto logo = fitted(createModLogo(Mod::get()), 36);
         logo->setPosition({36, 264});
         m_mainLayer->addChild(logo);
@@ -733,7 +735,7 @@ class Menu : public Popup {
             if (!std::filesystem::exists(macroDir() / (s_name + s_ending))) return save();
             createQuickPopup("Overwrite", fmt::format("<cy>{}{}</c> exists already. Replace it?", s_name, s_ending), "Cancel", "Replace", [this](auto, bool yes) { if (yes && s_menu == this) save(); });
         }, !g.macro.inputs.empty(), true);
-        button("Folder", 273, 55, [] { file::openFolder(macroDir()); });
+        button("Folder", 273, 55, [] { file::openFolder(toGeode(macroDir())); });
 
         auto const& files = m_files;
         card(82, "Saved macros");
@@ -745,7 +747,7 @@ class Menu : public Popup {
         pager(s_macroPage, (static_cast<int>(files.size()) + 3) / 4, kWidth - 74);
         m_y -= 21;
         for (int i = s_macroPage * 4; i < std::min<int>(files.size(), s_macroPage * 4 + 4); i++) {
-            auto name = utils::string::pathToString(files[i].filename());
+            auto name = utf8(files[i].filename());
             auto base = name.substr(0, name.rfind(name.ends_with(".gdr.json") ? ".gdr.json" : name.ends_with(".json") ? ".json" : ".gdr"));
             if (name.ends_with(".gdr2")) name = base; // the usual ones without the ending
             button(name, i % 2 ? 173 : kLeft, 155, [this, name, base, path = files[i]] {
@@ -973,7 +975,7 @@ class Menu : public Popup {
         static auto ffmpeg = findFfmpeg();
         if (ffmpeg.empty()) {
             card(110, "Rendering needs ffmpeg");
-            wrapped("Download a build, put ffmpeg.exe from its bin folder into Genie's folder and check again.");
+            wrapped("Download a build, put ffmpeg.exe from its bin folder into Genie's folder.");
             row(22);
             button("Download page", kLeft, 104, [] { web::openLinkInBrowser("https://www.gyan.dev/ffmpeg/builds/"); });
             button("Genie's folder", 120, 104, [] { file::openFolder(Mod::get()->getConfigDir()); });
@@ -995,7 +997,7 @@ class Menu : public Popup {
         card(74);
         row(-19);
         button("Render the macro", kLeft, 156, [this] { startRender(); m_dirty = true; if (rendering()) go(); }, PlayLayer::get() && !g.macro.inputs.empty() && g.mode != Mode::Auto, true);
-        button("Open videos", 172, 156, [] { file::openFolder(videoDir()); });
+        button("Open videos", 172, 156, [] { file::openFolder(toGeode(videoDir())); });
         row(24);
         wrapped(renderStatus().empty() ? "Plays the macro from 0% into an MP4 with sound. The picture has the shape of the game window." : renderStatus());
     }
@@ -1043,19 +1045,19 @@ public:
     // somebody dropped files onto the game
     static void drop(std::vector<std::filesystem::path> const& files) {
         for (auto& file : files) {
-            auto const name = utils::string::pathToString(file.filename());
+            auto const name = utf8(file.filename());
             // it has to be one that opens. shortcut: while something runs it is just copied, the list says so when it is broken
             bool const idle = g.mode == Mode::Off && !rendering();
             if (idle) {
                 auto keep = g.macro;
                 if (auto const r = loadMacro(file); !r) { Notification::create(name + ": " + r.unwrapErr(), NotificationIcon::Error)->show(); continue; }
                 if (!keep.inputs.empty()) g.macro = std::move(keep); // that one may not be saved
-                else s_name = utils::string::pathToString(file.extension() == ".json" ? file.stem().stem() : file.stem());
+                else s_name = utf8(file.extension() == ".json" ? file.stem().stem() : file.stem());
             }
             auto const added = addMacro(file);
             if (!added) { Notification::create(added.unwrapErr(), NotificationIcon::Error)->show(); continue; }
             s_newest = added.unwrap(), s_shown.clear();
-            s_status = "Added " + utils::string::pathToString(added.unwrap().filename());
+            s_status = "Added " + utf8(added.unwrap().filename());
             Notification::create(s_status, NotificationIcon::Success)->show();
             if (s_menu) s_menu->m_nextLook = 0;
         }
@@ -1137,7 +1139,7 @@ static LRESULT CALLBACK dropProc(HWND window, UINT message, WPARAM w, LPARAM l, 
         for (UINT i = 0, n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); i < n; i++) {
             std::wstring name(DragQueryFileW(drop, i, nullptr, 0), L'\0');
             DragQueryFileW(drop, i, name.data(), static_cast<UINT>(name.size() + 1));
-            auto const lower = utils::string::toLower(utils::string::pathToString(name));
+            auto const lower = utils::string::toLower(utf8(name));
             if (lower.ends_with(".gdr2") || lower.ends_with(".gdr") || lower.ends_with(".gdr.json")) files.emplace_back(name);
         }
         if (!files.empty()) Loader::get()->queueInMainThread([files] { Menu::drop(files); });

@@ -1,6 +1,6 @@
 #pragma once
 #include "core.hpp"
-#include <Geode/Geode.hpp>
+#include "compat.hpp"
 #include <filesystem>
 #include <string>
 

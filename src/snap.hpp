@@ -1,6 +1,6 @@
 // exact copy of a players physics. gds own checkpoints forget half of it and then replays desync
 #pragma once
-#include <Geode/Geode.hpp>
+#include "compat.hpp"
 #include <Geode/binding/PlayerObject.hpp>
 #include <cstring>
 
@@ -15,10 +15,10 @@ class Snap {
     std::vector<geode::Ref<cocos2d::CCObject>> m_rings;
     decltype(PlayerObject::m_rotateObjectsRelated) m_rotateObjects;
     decltype(PlayerObject::m_potentialSlopeMap) m_slopes;
-    decltype(PlayerObject::m_ringRelatedSet) m_ringSet;
+    decltype(PlayerObject::m_usedRings) m_ringSet;
     decltype(PlayerObject::m_touchedRings) m_touched;
     decltype(PlayerObject::m_playerFollowFloats) m_follow;
-    decltype(PlayerObject::m_jumpPadRelated) m_pads;
+    decltype(PlayerObject::m_touchedForceIds) m_pads;
     decltype(PlayerObject::m_holdingButtons) m_holding;
 
     // the plain fields between all the containers, sprites and particles
@@ -33,11 +33,11 @@ class Snap {
         run(p->m_isBallRotating, p->m_particleSystems);
         run(p->m_slopeAngleRadians, p->m_rotateObjectsRelated);
         run(p->m_rotationSpeed, p->m_ghostTrail);
-        run(p->m_speedMultiplier, p->m_ringRelatedSet);
+        run(p->m_speedMultiplier, p->m_usedRings);
         run(p->m_objectSnappedTo, p->m_pendingCheckpoint);
         run(p->m_slopeRotation, p->m_touchingRings);
         run(p->m_lastActivatedPortal, p->m_playerFollowFloats);
-        run(p->m_unk838, p->m_jumpPadRelated);
+        run(p->m_followSampleTimer, p->m_touchedForceIds);
         run(p->m_lastMovedTime, p->m_holdingButtons);
         run(p->m_inputsLocked, p->m_currentRobotAnimation);
         run(p->m_isOutOfBounds, p->m_enableImpulseFix);
@@ -60,10 +60,10 @@ public:
         for (auto o : geode::cocos::CCArrayExt<cocos2d::CCObject*>(p->m_touchingRings)) m_rings.emplace_back(o);
         m_rotateObjects = p->m_rotateObjectsRelated;
         m_slopes = p->m_potentialSlopeMap;
-        m_ringSet = p->m_ringRelatedSet;
+        m_ringSet = p->m_usedRings;
         m_touched = p->m_touchedRings;
         m_follow = p->m_playerFollowFloats;
-        m_pads = p->m_jumpPadRelated;
+        m_pads = p->m_touchedForceIds;
         m_holding = p->m_holdingButtons;
     }
 
@@ -79,10 +79,10 @@ public:
         for (auto& o : m_rings) p->m_touchingRings->addObject(o);
         p->m_rotateObjectsRelated = m_rotateObjects;
         p->m_potentialSlopeMap = m_slopes;
-        p->m_ringRelatedSet = m_ringSet;
+        p->m_usedRings = m_ringSet;
         p->m_touchedRings = m_touched;
         p->m_playerFollowFloats = m_follow;
-        p->m_jumpPadRelated = m_pads;
+        p->m_touchedForceIds = m_pads;
         p->m_holdingButtons = m_holding;
         p->setObjectRectDirty(true);
         p->setOrientedRectDirty(true);

@@ -8,13 +8,13 @@ using namespace geode::prelude;
 namespace genie {
 
 std::filesystem::path macroDir() {
-    auto dir = Mod::get()->getSettingValue<std::filesystem::path>("macros-folder");
-    (void)file::createDirectoryAll(dir);
+    auto dir = fromGeode(Mod::get()->getSettingValue<GeodePath>("macros-folder"));
+    (void)file::createDirectoryAll(toGeode(dir));
     return dir;
 }
 
 static bool isMacro(std::filesystem::path const& path) {
-    auto name = utils::string::toLower(utils::string::pathToString(path.filename()));
+    auto name = utils::string::toLower(utf8(path.filename()));
     return name.ends_with(".gdr2") || name.ends_with(".gdr") || name.ends_with(".json");
 }
 
@@ -55,7 +55,7 @@ Result<> saveMacro(std::string const& name, std::string const& ending) {
     for (auto& point : g.macro.path) for (float v : point) flight.push(static_cast<int>(std::lround(v * 10)));
     int const last = list.empty() ? 0 : list.back().frame + kFirstTick;
     auto json = matjson::makeObject({
-        {"gameVersion", 2.2081}, {"version", 1.0}, {"description", ""}, {"author", ""},
+        {"gameVersion", kGameVersion / 10000.}, {"version", 1.0}, {"description", ""}, {"author", ""},
         {"duration", last / g.macro.tps}, {"framerate", g.macro.tps},
         {"seed", static_cast<int64_t>(g.macro.seed)}, {"coins", 0}, {"ldm", false},
         {"bot", matjson::makeObject({{"name", "genie"}, {"version", std::to_string(kFormat)}})},
@@ -76,7 +76,7 @@ Result<> saveMacro(std::string const& name, std::string const& ending) {
         for (auto& i : list) msgpack::pack(data, asJson(i));
     }
     else data = json.dump(matjson::NO_INDENTATION);
-    GEODE_UNWRAP(file::writeBinary(tmp, ByteVector(data.begin(), data.end())));
+    GEODE_UNWRAP(file::writeBinary(toGeode(tmp), ByteVector(data.begin(), data.end())));
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
     if (ec) return Err("Could not write the macro: " + ec.message());
@@ -84,7 +84,7 @@ Result<> saveMacro(std::string const& name, std::string const& ending) {
 }
 
 Result<> loadMacro(std::filesystem::path const& path) {
-    GEODE_UNWRAP_INTO(auto const bytes, file::readBinary(path));
+    GEODE_UNWRAP_INTO(auto const bytes, file::readBinary(toGeode(path)));
     std::string_view const data(reinterpret_cast<char const*>(bytes.data()), bytes.size());
     matjson::Value json;
     Macro m;
